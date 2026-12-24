@@ -1,0 +1,416 @@
+﻿-- Manual read-only market observations; Lua 5.1 syntax.
+local VERSION, KEY = '4.7.1', 'AE_market_pages_v2'
+local db, ui, scan, lastReport = nil, nil, {}, {}
+local fee, budget = 0.05, 0 -- set by the player
+local function log(s) AE_TradeUI.lastNotice=tostring(s);AE_TradeUI.noticeChanged=true;ADDON:ChatLog('[AE] '..tostring(s)) end
+local function safe(f) return function(...) local ok,e=pcall(f,...); if not ok then log('Ошибка: '..tostring(e)) end end end
+ADDON:ImportAPI(51); ADDON:ImportAPI(39); ADDON:ImportObject(0); ADDON:ImportObject(2)
+local function clean(s) return (tostring(s or ''):gsub('[\r\n\t;|]', ' ')) end
+local function join(fields,sep)
+ local out={}; for i=1,#fields do local v=fields[i]; if v==nil then error('Отсутствует поле отчёта '..i) end; out[i]=tostring(v) end; return table.concat(out,sep)
+end
+local function num(s) local n=tonumber(s); if n and n==n and n>=0 and n<=9007199254740991 and n%1==0 then return n end end
+local function gold(n) return n and string.format('%.4f',n/10000) or '?' end
+local function stamp()
+ local ok,t=pcall(function() return X2Time:GetServerTime() end)
+ if ok and type(t)=='table' and tonumber(t.year) and tonumber(t.month) and tonumber(t.day) then
+ return string.format('%04d-%02d-%02d %02d:%02d:%02d',t.year,t.month,t.day,tonumber(t.hour) or 0,tonumber(t.minute or t.min) or 0,tonumber(t.second or t.sec) or 0) end
+ return 'unknown'
+end
+local function serverEndHHMM(observed,left)
+ left=num(left)
+ if not left then return 'unavailable' end
+ local hour,minute,second
+ if type(observed)=='string' then
+  hour,minute,second=observed:match('^%d%d%d%d%-%d%d%-%d%d (%d%d):(%d%d):(%d%d)$')
+  hour,minute,second=tonumber(hour),tonumber(minute),tonumber(second)
+ end
+ if not hour or not minute or not second then
+  local ok,t=pcall(function() return X2Time:GetServerTime() end)
+  hour=ok and type(t)=='table' and tonumber(t.hour) or nil
+  minute=ok and type(t)=='table' and tonumber(t.minute or t.min) or nil
+  second=ok and type(t)=='table' and tonumber(t.second or t.sec) or nil
+ end
+ if not hour or not minute or not second then return 'unavailable' end
+ local total=hour*3600+minute*60+second+left
+ return string.format('%02d:%02d',math.floor(total/3600)%24,math.floor(total/60)%60)
+end
+-- Saved records from older clients may omit fields. Do not invent dates.
+local function savedTime(a)
+ if type(a)=='table' and type(a.time)=='string' and a.time:match('^%d%d%d%d%-%d%d%-%d%d %d%d:%d%d:%d%d$') then return a.time end
+ return ''
+end
+local function validHistory(a)
+ if savedTime(a)=='' or not num(a.id) or not num(a.grade) or type(a.name)~='string' or type(a.rows)~='table' or #a.rows~=14 then return false end
+ for i=1,14 do local r=a.rows[i]; if type(r)~='table' or num(r.i)~=i or not num(r.week) or not num(r.day) or not num(r.min) or not num(r.max) or not num(r.volume) then return false end end
+ return true
+end
+local function getDB()
+ if db then return db end
+ local ok,d=pcall(function() return ADDON:LoadData(KEY) end)
+ if not ok then error('LoadData: '..tostring(d)) end
+ db=type(d)=='table' and d or {}; if type(db.rows)~='table' then db.rows={} end
+ if type(db.asr)~='table' then db.asr={} end
+ if type(db.inventory)~='table' then db.inventory={} end
+ if type(db.snapshots)~='table' then db.snapshots={} end
+ if type(db.market)~='table' then db.market={} end
+ if type(db.diagnostics)~='table' then db.diagnostics={} end
+ if type(db.wallet471)~='table' then db.wallet471={} end
+ if db.lastExport471~=nil and type(db.lastExport471)~='table' then db.lastExport471=nil end
+ if type(db.planBudget)=="number" and db.planBudget>=0 then budget=db.planBudget end
+ if type(db.planFee)=="number" and db.planFee>=0 and db.planFee<1 then fee=db.planFee end
+ if db.sessionSchema~=1 then
+  db.rows={}; db.market={}; db.wideLots={}; db.wideReport=nil; db.inventory={}; db.diagnostics={}
+  db.sessionSchema=1
+  if db.maxLP==nil then db.maxLP=0 end
+ end
+ if type(db.watch42)~='table' then db.watch42={} end
+ db.version=VERSION; return db
+end
+local function save()
+ local d=getDB(); local ok,r=pcall(function() return ADDON:SaveData(KEY,d) end)
+ if not ok or r==false then log('SaveData не подтвержден; данные остаются в памяти.') end
+end
+local bidBook,boardState={},nil
+local function rememberBids(rows)
+ for _,r in ipairs(rows) do
+  if r.articleId~='' and num(r.itemType) and r.grade>=0 and r.stackCount and r.stackCount>0 then
+   bidBook[r.articleId]=(num(r.bidPriceStr) or 0)>0 and r or nil
+  end
+ end
+end
+local function clearBids() for k in pairs(bidBook) do bidBook[k]=nil end end
+local function key(r) return tostring(r.itemType)..':'..tostring(r.grade) end
+local function normalize(info,idx,page,ts)
+ if type(info)~='table' or not info.itemType or not info.name then return nil end
+ return {time=ts,page=page,idx=idx,name=clean(info.name),itemType=num(info.itemType) or clean(info.itemType),grade=num(info.itemGrade) or -1,articleId=clean(info.articleId):lower(),stack=num(info.stack),stackCount=num(info.stackCount),directPriceStr=clean(info.directPriceStr),bidPriceStr=clean(info.bidPriceStr),auctionOnly=info.auction_only==true and 'true' or (info.auction_only==false and 'false' or 'unknown')}
+end
+local function eligible(r)
+ local q=num(r.stackCount); local p=num(r.directPriceStr)
+ if q and q>0 and p and p>0 and r.auctionOnly~='true' and r.articleId and r.articleId~='' then return p,q end
+end
+local pendingHistory, pendingSearch, eventReady, lastRequest, lastHistoryRequest = nil,nil,false,nil,nil
+local batch=nil
+local batchClock=0
+local historyComplete=false
+local fullReport
+local finishWide
+local collectNext,inventoryNote,visibleRequest
+local fieldsSeen={}
+
+local function stopBatch(msg)
+ if batch then local old=batch;batch=nil;finishWide(old,msg) end
+end
+local function diag(msg) local d=getDB(); local a=d.diagnostics; a[#a+1]={time=stamp(),msg=clean(msg)}; while #a>40 do table.remove(a,1) end; log(msg) end
+local function waitGuard(previous)
+ local t=stamp(); if t=='unknown' then return t end
+ if previous and t==previous then log('Подожди 2 секунды между запросами.'); return nil end
+ return t
+end
+local function lookupCurrent(name,grade)
+ local found=nil
+ local function consider(r)
+ if r.name==name and tonumber(r.grade)==tonumber(grade) then
+ if found and found~=r.itemType then return false end; found=r.itemType end; return true end
+ for i=1,math.min(num(X2Auction:GetSearchedItemCount()) or 0,9) do
+ local r=normalize(X2Auction:GetSearchedItemInfo(i),i,1,stamp()); if r and not consider(r) then return nil end end
+ for _,r in ipairs(scan) do if not consider(r) then return nil end end
+ return found
+end
+local function historyRequest(row)
+ if not eventReady then log('Событие недоступно; пока только штатный график.'); return end
+ local t=waitGuard(lastHistoryRequest); if not t then return end
+ if pendingHistory then log('История уже запрошена; дождись ответа или сбрось запрос.'); return end
+ local r=type(row)=='table' and row or normalize(X2Auction:GetSearchedItemInfo(1),1,1,t)
+ if not r or not num(r.itemType) or r.grade<0 then log('Сначала найди нужный товар. Запрос истории относится к первому лоту.'); return end
+ historyComplete=false; pendingHistory={id=r.itemType,name=r.name,grade=r.grade}; lastHistoryRequest=t
+ local ok,err=pcall(function() return X2Auction:AskMarketPrice(r.itemType,r.grade,false) end)
+ if not ok or err==false then pendingHistory=nil; log('Запрос истории не принят: '..tostring(err)); return end
+end
+local function receiveHistory(name,grade,openUi,values)
+ if type(name)~='string' or not num(grade) or type(values)~='table' then log('DIAGONAL_ASR: неизвестная структура ответа.'); return end
+ local id; local matched=false
+ if pendingHistory and pendingHistory.name==name and tonumber(pendingHistory.grade)==tonumber(grade) then id=pendingHistory.id; pendingHistory=nil; matched=true
+ else id=lookupCurrent(name,grade) end
+ if not id then log('DIAGONAL_ASR: не удалось однозначно определить ID '..clean(name)); return end
+ local rows={}; for i=1,14 do local a=values[i]; if type(a)=='table' then
+ local v,w,mn,mx,dy=num(a.volume),num(a.weeklyAvg),num(a.minPrice),num(a.maxPrice),num(a.dailyAvg)
+ if v and w and mn and mx and dy then rows[#rows+1]={i=i,volume=v,week=w,min=mn,max=mx,day=dy} end end end
+ if #rows~=14 then log('DIAGONAL_ASR неполный: '..#rows..'/14. Старый снимок не заменен.'); return end
+ AE_Report.historyDates(rows)
+ local d=getDB(); local k=tostring(id)..':'..grade
+ d.asr[k]={id=id,name=clean(name),grade=grade,time=stamp(),rows=rows}; if matched and #rows==14 then historyComplete=true end
+ -- Dates are captured with the response, never inferred later.
+ local keys={}; local invalid=0
+ for key,a in pairs(d.asr) do if validHistory(a) then keys[#keys+1]={k=key,t=savedTime(a)} else invalid=invalid+1 end end
+ table.sort(keys,function(a,b) if a.t==b.t then return tostring(a.k)<tostring(b.k) end return a.t<b.t end)
+ for j=1,math.max(0,#keys-500) do d.asr[keys[j].k]=nil end
+ if not batch and not AE_Routes.busy then save() end
+end
+local function fold(name)
+ local s=name:lower()
+ local upper='АБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯ'
+ local lower='абвгдеёжзийклмнопрстуфхцчшщъыьэюя'
+ for i=1,#upper,2 do s=s:gsub(upper:sub(i,i+1),lower:sub(i,i+1)) end
+ return s
+end
+local states={sale='Продажа',unchecked='Без проверки',same='Сумма совпала',higher='Ставка выше',missing='Лот не найден',unknown='Неясно',raw='Сырой bidState',manual='Ручная отметка'}
+local function monitor(s)
+ AE_Own.apply(s,getDB(),fold,stamp,log,gold)
+end
+local function startWide(targets,watchOnly)
+ if batch or pendingHistory or pendingSearch then log('Заверши текущий запрос перед обзором.');return end
+ local d=getDB()
+ if not targets then d.market={};d.rows={};scan={};lastReport={} end
+ local s=AE_Market.new();s.wide=true;batch=s
+ pcall(function() ADDON:ImportAPI(9) end)
+ s.ranges={};s.records={};s.completed=0;s.missed={};s.fingerprints={}
+ s.again={};s.historyTried={};s.pricedIds={};s.previewAt=0
+ s.observed={};s.results45={};s.checked44={};s.failed44={}
+ s.catalog471,s.catalogAvailable471=AE_Report.loadCatalog()
+ s.catalogDirty471=AE_Report.seedCatalog471(s.catalog471,d.lastScan471,d.wideLots,bidBook)
+ s.lots471={};s.types471={};s.timing471={};s.elapsed471=0
+ s.player44,d.identity44=AE_Own.player()
+ if d.player44 and d.player44~=s.player44 then
+  d.watch42={};d.cursor=nil;d.wideLots={};d.coverage461=nil;d.lastExport471=nil;clearBids()
+ end
+ d.player44=s.player44
+ if targets then
+  s.focus=true;s.names={};s.queries=targets;s.watchOnly=watchOnly
+  for _,n in ipairs(targets) do
+   local k=fold(n)
+   if not s.names[k] then s.names[k]=true;table.insert(s.ranges,{name=n,label=n}) end
+  end
+  s.totalRanges=#s.ranges
+  log('Поиск · '..s.totalRanges..' назв.')
+  return
+ end
+  for id=#AE_Categories,1,-1 do table.insert(s.ranges,{category=id,label=AE_Categories[id]}) end
+ s.totalRanges=#s.ranges
+ if d.cursor and d.cursor.schema44~=2 then d.cursor=nil end
+ if not targets and AE_Trading.restore(s,d,stamp()) then for _,r in ipairs(s.records) do s.observed[r.articleId]=r end;for id,r in pairs(bidBook) do s.observed[id]=r end;log('Продолжаю сохранённый обход со страницы '..s.page)
+ else d.cursor=nil;clearBids() end
+ d.focus42=nil;d.offers={}
+ -- Preserve names for a bounded recovery pass, never reuse their old prices.
+ s.old44=d.cursor and d.cursor.old44 or {}
+ if not d.cursor then
+  for _,r in ipairs(d.wideLots or {}) do
+   if r.name and r.category44 then s.old44[r.name]=r.category44 end
+  end
+ end
+ if not targets then getDB().wideLots=s.records end
+ getDB().wideReport={time=stamp(),lines={'AE6 Начат новый проход; результат промежуточный.'}}
+ log('Обзор запущен. Разделов: '..s.totalRanges..'. Оставь аукцион открытым.')
+end
+local function coverage(s)
+ local t=s.ranges[#s.ranges]
+ if s.verifySet then return 'Обзор: категорий и диапазонов '..s.completed..'/'..s.totalRanges..', уникальных лотов '..s.count..', страниц перепроверки '..s.probe.pages..(t and (' · '..t.label) or '') end
+ return 'Пройдено '..s.completed..'/'..s.totalRanges..', пропусков '..s.holes..
+  ', страниц с данными '..s.pages..', товаров '..(s.types or 0)..', уникальных лотов с выкупом '..s.count..
+  (t and (', сейчас '..t.label..', стр. '..s.page) or '')
+end
+finishWide=function(s,reason)
+ local d=getDB()
+ local now=stamp()
+ local timings={'TIMING471 scope='..(s.focus and 'exact' or 'wide')..
+  ' status='..(s.finished and 'finished' or 'paused')..' totalSeconds='..string.format('%.3f',s.elapsed471/1000)}
+ local timingNames={}
+ for name in pairs(s.timing471) do timingNames[#timingNames+1]=name end
+ table.sort(timingNames)
+ for _,name in ipairs(timingNames) do
+  local timing=s.timing471[name]
+  timings[#timings+1]='TIMING471 seconds='..string.format('%.3f',timing.total/1000)..
+   ' retrySeconds='..string.format('%.3f',timing.retry/1000)..' range='..name..
+   (timing.skipReason and (' skippedNames='..timing.skippedNames..' skipReason='..timing.skipReason) or '')
+ end
+ d.timing471={time=now,lines=timings}
+ if s.catalogDirty471 and (s.catalogAvailable471==false or not AE_Report.saveCatalog(s.catalog471)) then
+  diag('CATALOG471 SaveData=недоступно')
+ end
+ if s.finished and not s.focus and not s.verifySet and not s.legacyCursor471 then
+  d.scanDiff471,d.lastScan471=AE_Report.scan471(s,d.lastScan471,now)
+ end
+
+ monitor(s)
+ if s.focus then
+  pendingHistory=nil
+  if not s.finished or s.holes>0 then
+   if not s.skipExport then save() end
+   log('Поиск неполный. Предыдущий обзор не заменён.');return
+  end
+  local kept={}
+  for _,r in ipairs(d.wideLots or {}) do if not s.names[fold(r.name)] then kept[#kept+1]=r end end
+  local priorCat={}
+  for _,r in ipairs(d.wideLots or {}) do if r.category44 then priorCat[r.name]=r.category44 end end
+  for _,r in ipairs(s.records) do r.category44=priorCat[r.name] end
+  for id,r in pairs(bidBook) do if s.names[fold(r.name)] then bidBook[id]=nil end end
+  local count=0
+  for _,r in pairs(s.observed) do rememberBids({r});count=count+1 end
+  for _,r in ipairs(s.records) do kept[#kept+1]=r end
+  d.wideLots=kept
+  d.focus42={time=stamp(),query=table.concat(s.queries,', '),count=count}
+   if not s.skipExport then fullReport(false,true) end
+  local best,higher,missing=nil,0,0
+  for _,r in ipairs(s.records) do
+   local price,qty=eligible(r)
+   if price then best=math.min(best or math.huge,price/qty) end
+  end
+  for _,b in pairs(d.watch42) do
+   if b.state=='higher' then higher=higher+1 elseif b.state=='missing' then missing=missing+1 end
+  end
+  if s.watchOnly then log('Выше ставки: '..higher..' · не найдено: '..missing)
+  else log('Лотов '..count..(best and (' · мин. '..gold(best)..' з. за шт.') or ' · без выкупа')) end
+  return
+ end
+ for i,row in ipairs(s.records) do
+  local latest=s.observed[row.articleId]
+  if latest and latest~=row and eligible(latest) then s.records[i]=latest end
+ end
+ d.wideLots=s.records
+ local lines={'SCAN '..(s.finished and (s.holes==0 and 'done' or 'partial') or 'paused')..' '..clean(reason)}
+ table.insert(lines,1,coverage(s))
+ local coverageLine,snapshot=AE_Report.coverage(s,d.coverage461,now)
+ if snapshot then d.coverage461=snapshot end
+ lines[#lines+1]=coverageLine
+ if s.finished and s.legacyCursor471 then
+  lines[#lines+1]='SCAN_DIFF status=unavailable reason=legacy_cursor'
+ end
+ for _,msg in ipairs(s.softPages461 or {}) do lines[#lines+1]=msg end
+ for _,name in ipairs(AE_Priority45) do
+  local r=s.results45[name] or {}
+  lines[#lines+1]='PRIORITY45 '..name..' status='..(r.status or 'pending')..' lots='..(r.count or 0)..' qty='..(r.qty or 0)..' time='..(r.time or '-')
+ end
+ lines[#lines+1]='RECOVERY44 extraNames='..(s.recovery44 or 0)..' split='..(s.splits44 or 0)..' softEnds='..(s.softEnds or 0)
+ table.insert(lines,2,'AE250 Повторных запросов '..(s.retries or 0)..', страниц с данными после повтора '..(s.recovered or 0)..', пропусков '..s.holes)
+ if s.holes>0 then table.insert(lines,3,'Неполный обзор. Перепроверь цены и наличие перед покупкой.') end
+ for _,miss in ipairs(s.missed) do lines[#lines+1]='Пропуск: '..miss end
+ if not s.focus then d.coverageHoles=s.holes end
+ if s.finished then d.cursor=nil else AE_Trading.checkpoint(s,d,stamp()) end
+ d.wideReport={collector=true,time=now,lines=lines}
+ pendingHistory=nil
+ if s.skipExport then return end
+ if not s.finished then save();log('Обход сохранён на паузе. Продолжить можно кнопкой обхода.');return end
+ if s.auto and collectNext then collectNext() else fullReport(false,true) end
+end
+local function queueCatalogRetry(s,t,soft)
+ if not t.category or s.focus or s.verifySet or t.catalogQueued471 then return false end
+ local names,seen={},{}
+ for _,item in pairs(s.catalog471) do
+  if item.category==t.category and (not t.grade or item.grade==t.grade) then
+   local name=fold(item.name)
+   if not seen[name] then names[#names+1]=item.name;seen[name]=true end
+  end
+ end
+ if #names==0 then return false end
+ table.sort(names)
+ t.catalogQueued471=true
+ s.catalogRetries471=s.catalogRetries471 or {}
+ s.catalogRetries471[#s.catalogRetries471+1]={label=t.label,page=s.page,names=names,category=t.category,grade=t.grade,
+  soft=soft,remaining=#names,added=0,failed=0}
+ return true
+end
+local CATALOG_RETRY_LIMIT_MS=60000
+local function nextRange(s,problem)
+ s.attempts=0;s.candidate=nil
+ local t=table.remove(s.ranges)
+ if t.catalogRetry471 then
+  local retry=s.catalogRetries471[t.catalogRetry471]
+  retry.remaining=retry.remaining-1
+  if problem then
+   retry.failed=retry.failed+1
+   local skipped=0
+   while s.ranges[#s.ranges] and s.ranges[#s.ranges].catalogRetry471==t.catalogRetry471 do
+    table.remove(s.ranges)
+    skipped=skipped+1
+   end
+   s.totalRanges=s.totalRanges-skipped
+   retry.remaining=0
+   local timing=s.timing471['exact retry · '..retry.label]
+   timing.skippedNames=skipped
+   timing.skipReason=problem
+  end
+  if retry.remaining==0 then
+   local recovered=retry.added>0 and retry.failed==0
+   retry.recovered=recovered
+   if retry.soft and not recovered then
+    s.softEnds=(s.softEnds or 0)+1
+    s.softPages461=s.softPages461 or {}
+    s.softPages461[#s.softPages461+1]='SOFT_END461 page='..retry.page..' total=50 range='..retry.label
+   elseif recovered and not retry.soft then s.holes=s.holes-1 end
+   diag('CATALOG471 retryRange='..retry.label..' exactNames='..#retry.names..
+    ' lotsAdded='..retry.added..' failedNames='..retry.failed..' recovered='..tostring(recovered))
+  end
+ end
+ if t.priority45 then
+  local count=t.hits45 or 0
+  local status=count>0 and 'found' or 'empty'
+  if problem then status=t.secondPass and 'partial' or 'retry' end
+  s.results45[t.name]={status=status,count=count,qty=t.qty45 or 0,time=stamp()}
+ end
+ if not problem and t.name then s.checked44[fold(t.name)]=true end
+ if t.catalogRetry471 then
+  if not problem then s.completed=s.completed+1 end
+ elseif problem and not t.secondPass and not s.verifySet then
+  t.secondPass=true;t.restartPage=s.page;s.again[#s.again+1]=t
+ elseif problem then
+  if t.category then s.failed44[t.category]=true end
+  s.holes=s.holes+1
+  table.insert(s.missed,t.label..', стр. '..s.page..' — '..problem)
+  diag(s.missed[#s.missed])
+  if t.empty50471 then queueCatalogRetry(s,t,false) end
+ elseif not s.verifySet then s.completed=s.completed+1 end
+ s.page=(s.ranges[#s.ranges] or {}).restartPage or 1;s.phase='send';s.age=0;s.retry=false
+ if #s.ranges==0 and #s.again>0 then s.ranges=s.again;s.again={};s.page=s.ranges[#s.ranges].restartPage or 1 end
+end
+local function retryPage(s,reason)
+ if (s.ranges[#s.ranges] or {}).catalogRetry471 then
+  nextRange(s,'first_failure: '..reason)
+  return
+ end
+ s.attempts=(s.attempts or 0)+1
+ s.delay=math.min(4000,(s.delay or 1500)+750)
+ if s.attempts>=(s.verifySet and 3 or 2) then nextRange(s,reason)
+ else
+  s.retries=(s.retries or 0)+1
+  s.retry=true;s.age=0;s.phase='send';s.lastProbe=reason
+ end
+end
+local function wideStep(s,dt)
+ if type(dt)~='number' or dt<=0 then return end
+ s.clock=s.clock+dt;s.age=s.age+dt
+ s.elapsed471=s.elapsed471+dt
+ local active=s.ranges[#s.ranges]
+ if active then
+  local retry=active.catalogRetry471 and s.catalogRetries471[active.catalogRetry471]
+  local name=retry and ('exact retry · '..retry.label) or active.label
+  local timing=s.timing471[name] or {total=0,retry=0}
+  timing.total=timing.total+dt
+  if retry or active.secondPass or s.retry then timing.retry=timing.retry+dt end
+  s.timing471[name]=timing
+  if retry then
+   retry.elapsed=(retry.elapsed or 0)+dt
+   if retry.elapsed>=CATALOG_RETRY_LIMIT_MS then
+    nextRange(s,'time_limit_60s')
+    return
+   end
+  end
+ end
+ if pendingHistory and s.earlyHistoryAt and s.clock-s.earlyHistoryAt>=12000 then pendingHistory=nil;s.earlyHistoryAt=nil end
+ if s.phase=='history' then
+  s.earlyHistoryAt=nil
+  if s.age<2200 then return end
+  if pendingHistory and s.age<12000 then return end
+  pendingHistory=nil;s.age=0
+  local r=table.remove(s.queue)
+  if r then historyRequest({itemType=r.id,grade=r.grade,name=r.name});return end
+  s.finished=true
+  stopBatch(s.focus and 'поиск окончен' or 'обход известных категорий окончен');return
+ end
+ local t=s.ranges[#s.ranges]
+ if not t and not s.catalogStarted471 and s.catalogRetries471 then
+  s.catalogStarted471=true
+  for index,retry in ipairs(s.catalogRetries471) do
+   for _,name in ipairs(retry.names) do
+    s.ranges[#s.ranges+1]={name=name,label=name,catalogRetry471=index}
+    s.totalRanges=s.totalRanges+1
+   end

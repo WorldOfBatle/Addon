@@ -1,0 +1,416 @@
+﻿  end
+  s.phase='send';s.age=0;s.page=1;return
+ end
+ if not t and not s.focus and not s.extra44 then
+  s.extra44=true
+  -- Refresh known missing tracked lots by exact name, even if a category failed.
+  local names={}
+  for id,b in pairs(getDB().watch42) do
+   if not s.observed[id] and b.state~='missing' then names[b.name]=true end
+  end
+  local found,recover={},{}
+  for _,row in pairs(s.observed) do found[row.name]=true end
+  local attempted={}
+  for _,retry in ipairs(s.catalogRetries471 or {}) do
+   for _,name in ipairs(retry.names) do attempted[fold(name)]=true end
+  end
+  for name,cat in pairs(s.old44 or {}) do
+   if s.failed44[cat] and not found[name] and not names[name] and not attempted[fold(name)] then recover[#recover+1]=name end
+  end
+  table.sort(recover)
+  for i=1,math.min(12,#recover) do names[recover[i]]=true end
+  s.recovery44=math.min(12,#recover)
+  local priority={}
+  for _,n in ipairs(AE_Priority45) do names[n]=true;priority[n]=true end
+  for name in pairs(names) do
+   table.insert(s.ranges,{name=name,priority45=priority[name],label='Проверка · '..name})
+   s.totalRanges=s.totalRanges+1
+  end
+  if #s.ranges>0 then s.phase='send';s.age=0;s.page=1;return end
+ end
+ if not t then
+  s.queue={};local seen={}
+  if s.focus then
+   if not s.watchOnly and s.holes==0 then
+    for _,r in pairs(s.observed) do
+     local k=key(r)
+     if not seen[k] then seen[k]=true;table.insert(s.queue,{id=r.itemType,name=r.name,grade=r.grade}) end
+    end
+   end
+   s.phase='history';s.age=2200;return
+  end
+  local bidSlots=0
+  for _,r in pairs(bidBook) do
+   local k=key(r)
+   if bidSlots<20 and r.stackCount==1 and not seen[k] and #s.queue<100 then
+    table.insert(s.queue,{id=r.itemType,grade=r.grade,name=r.name});seen[k]=true;bidSlots=bidSlots+1
+   end
+  end
+  local remaining={}
+  for k,b in pairs(s.books) do if not seen[k] then remaining[#remaining+1]=b end end
+  table.sort(remaining,function(a,b) if #a.lots==#b.lots then return a.id<b.id end;return #a.lots>#b.lots end)
+  for _,b in ipairs(remaining) do
+   if #s.queue>=100 then break end
+   local h=getDB().asr[b.id..':'..b.grade]
+   if not validHistory(h) or h.time:sub(1,10)~=stamp():sub(1,10) then table.insert(s.queue,1,b) end
+  end
+  s.phase='history';s.age=2200;return
+ end
+ if s.phase=='send' then
+  if s.age<(s.delay or 1500) then return end
+  s.candidate=nil;s.nextRead=0
+  s.event=false;s.age=0;s.phase='wait';s.lastProbe='нет события'
+  if s.page==1 and not s.retry then log(t.label..' · '..(s.totalRanges-#s.ranges+1)..'/'..s.totalRanges) end
+  local ok,val=pcall(function()
+   return X2Auction:SearchAuctionArticle(s.page,t.lo or 0,t.hi or 125,t.grade or 1,t.category or 0,false,t.name or '','','')
+  end)
+  if not ok or val==false then retryPage(s,'отказ запроса: '..tostring(val)) end
+  return
+ end
+ if s.age>=9000 then retryPage(s,s.lastProbe);return end
+ if not s.event or s.age<750 or s.age<(s.nextRead or 0) then return end
+ s.nextRead=s.age+200
+ local page=num(X2Auction:GetSearchedItemPage())
+ local n=num(X2Auction:GetSearchedItemCount())
+ local total=num(X2Auction:GetSearchedItemTotalCount())
+ s.lastProbe='клиент: стр. '..tostring(page)..', строк '..tostring(n)..', счётчик '..tostring(total)
+ if page~=s.page or not n or n>9 or not total then return end
+ if n==0 then
+  if s.age<(total>0 and (s.retry and 5500 or 3500) or 3000) then return end
+  t.empty50471=total==50
+  -- A counter of 50 can be a stale ceiling. Verify by a narrower query on the second pass.
+  if total==50 and t.secondPass and t.category and not t.parent and page==1 and s.retry then
+   table.remove(s.ranges)
+   s.splits44=(s.splits44 or 0)+1
+   for _,lim in ipairs({{56,125},{0,55}}) do
+    table.insert(s.ranges,{category=t.category,parent=t.label,depth=1,lo=lim[1],hi=lim[2],
+      label=t.label..' / ур. '..lim[1]..'–'..lim[2],secondPass=true})
+   end
+   s.totalRanges=s.totalRanges+1;s.attempts=0;s.retry=false;s.phase='send';s.age=0;s.page=1;return
+  end
+  if total==0 then s.empty=(s.empty or 0)+1;nextRange(s)
+  elseif t.catalogRetry471 then retryPage(s,'пустая страница при счётчике '..total)
+  elseif AE_Report.softEnd(total,page,s.retry,t.parent~=nil) then
+   if not queueCatalogRetry(s,t,true) then
+    s.softPages461=s.softPages461 or {}
+    s.softPages461[#s.softPages461+1]='SOFT_END461 page='..page..' total='..total..' range='..t.label
+    s.softEnds=(s.softEnds or 0)+1
+   end
+   nextRange(s)
+  else retryPage(s,'пустая страница при счётчике '..total) end
+  return
+ end
+ local rows,ids,pageIds={},{},{}
+ local time=stamp()
+ for i=1,n do
+  local info=X2Auction:GetSearchedItemInfo(i)
+  if type(info)=='table' then
+   for k,v in pairs(info) do if type(k)=='string' and k:match('^[%w_]+$') then fieldsSeen[k]=type(v) end end
+  end
+  local r=normalize(info,i,page,time)
+  if not r or not num(r.itemType) or r.grade<0 or r.articleId=='' then return end
+  local recovery=t.catalogRetry471 and s.catalogRetries471[t.catalogRetry471]
+  local known=recovery and s.catalog471[AE_Report.catalogKey471(r)]
+  r.category44=t.category or (s.observed[r.articleId] or {}).category44 or
+   (known and known.category) or (s.old44 or {})[r.name]
+  AE_Own.read(info,r,s.player44)
+  if pageIds[r.articleId] then s.lastProbe='повтор ID внутри страницы';s.candidate=nil;return end
+  pageIds[r.articleId]=true
+  ids[#ids+1]=r.articleId
+  if t.name and not fold(r.name):find(fold(t.name),1,true) then s.lastProbe='другая выдача';return end
+  if not t.name or fold(t.name)==fold(r.name) then rows[#rows+1]=r end
+ end
+ table.sort(ids)
+ local fingerprint=table.concat(ids,':')
+ if t.name then fingerprint=t.name..':'..fingerprint end
+ if t.catalogRetry471 then fingerprint='catalog:'..t.catalogRetry471..':'..fingerprint end
+ local owner=s.fingerprints[fingerprint]
+ local scope=t.label
+ -- A subdivided leaf legitimately contains lots already seen in its parent.
+ if (owner and owner~=t.parent and owner~=t.root44) or (#rows==0 and not t.name) then
+  s.lastProbe='повтор страницы или выдача другого товара'
+  return
+ end
+ -- A short, final page can still be filling in. Require a second matching read.
+ if (n<9 or owner) and s.candidate~=fingerprint then s.candidate=fingerprint;return end
+ if s.retry then s.recovered=(s.recovered or 0)+1 end
+ s.delay=math.max(1500,(s.delay or 1500)-250);s.attempts=0
+ if s.probe then s.probe.pages=s.probe.pages+1 end
+ t.empty50471=nil
+ for _,v in ipairs(rows) do
+  if t.catalogRetry471 and not s.lots471[v.articleId] then
+   local retry=s.catalogRetries471[t.catalogRetry471]
+   if v.category44==retry.category and (not retry.grade or v.grade==retry.grade) then retry.added=retry.added+1 end
+  end
+  AE_Report.observe471(s,v)
+  s.observed[v.articleId]=v
+ end
+ if not s.focus then rememberBids(rows) end
+ s.fingerprints[fingerprint]=scope;s.pages=s.pages+1;s.retry=false
+ for _,r in ipairs(rows) do
+  if s.probe and eligible(r) and not s.probe.seen[r.articleId] then
+   s.probeRows[#s.probeRows+1]=r
+   s.probe.clock=s.clock;AE_Market.observe(s.probe,r);s.probe.pricedIds[r.itemType]=true
+  end
+  if not eligible(r) then s.rejected=(s.rejected or 0)+1
+  elseif not s.probe and not s.seen[r.articleId] then
+   t.added=(t.added or 0)+1
+   AE_Market.observe(s,r)
+   if not s.pricedIds[r.itemType] then s.pricedIds[r.itemType]=true;s.types=(s.types or 0)+1 end
+   s.records[#s.records+1]=r
+  end
+ end
+ if t.priority45 then
+  t.hits45=(t.hits45 or 0)+#rows
+  for _,r in ipairs(rows) do t.qty45=(t.qty45 or 0)+(r.stackCount or 0) end
+ end
+ if n<9 then nextRange(s)
+ elseif page>=50 and t.category and not t.grade and (t.hi or 125)<=1 then
+  -- 4.6: levels 0-1 cannot be split by level. Split by item grade (2..13) instead.
+  table.remove(s.ranges)
+  s.splits44=(s.splits44 or 0)+1
+  for g=13,2,-1 do
+   table.insert(s.ranges,{category=t.category,parent=t.label,root44=t.root44 or t.label,depth=(t.depth or 0)+1,
+    lo=t.lo or 0,hi=t.hi or 1,grade=g,label=t.label..' / кач. '..g})
+  end
+  s.totalRanges=s.totalRanges+11;s.page=1;s.age=0;s.phase='send'
+ elseif page>=50 and t.category and (not t.parent or ((t.hi-t.lo)>0 and t.hi>1 and (t.depth or 0)<2 and (t.added or 0)>0)) then
+  table.remove(s.ranges)
+  s.splits44=(s.splits44 or 0)+1
+  local limitsList
+  if not t.parent then limitsList={{56,125},{2,55},{0,1}}
+  else
+   local mid=math.floor((t.lo+t.hi)/2)
+   limitsList={{mid+1,t.hi},{t.lo,mid}}
+  end
+  for _,limits in ipairs(limitsList) do
+   table.insert(s.ranges,{category=t.category,parent=t.label,root44=t.root44 or t.label,depth=(t.depth or 0)+1,lo=limits[1],hi=limits[2],
+    label=AE_Categories[t.category]..' / ур. '..limits[1]..'–'..limits[2]})
+  end
+  s.totalRanges=s.totalRanges+#limitsList-1;s.page=1;s.age=0;s.phase='send'
+ elseif page>=50 then nextRange(s,'достигнут предел 50 полных страниц')
+ else s.page=page+1;s.age=0;s.phase='send' end
+ local status=coverage(s)
+ if s.focus then return end
+ local current=getDB().wideReport
+ current.time=time;current.lines[1]=status
+ if s.pages%5==0 or s.pages==1 then log(status) end
+end
+local function batchTick(self,dt)
+ if batch and batch.wide then local ok,e=pcall(wideStep,batch,dt);if not ok then stopBatch("частичный результат: "..tostring(e)) end;return end
+end
+local function inventory(source,auto)
+ local aid=source=='bag' and 5 or 47
+ local ok,err=pcall(function() ADDON:ImportAPI(aid) end)
+ if not ok then diag('Импорт API не удался: '..tostring(err)); return end
+ local api; if source=='bag' then api=X2Bag else api=X2Bank end
+ if not api then diag('API инвентаря не импортирован.'); return end
+ local cap=num(api:Capacity()); if not cap or cap<1 or cap>500 then diag('Нет достоверной вместимости '..source); return end
+ if auto and source=='bank' and (num(api:CountItems()) or 0)==0 then return end
+ local function attempt(mode)
+ local rows,errors,unknown= {},0,0
+ for i=1,cap do
+ local yes,a=pcall(function() if mode==2 then return api:GetBagItemInfo(1,i) else return api:GetBagItemInfo(i) end end)
+ if not yes then errors=errors+1 elseif type(a)=='table' and a.name and num(a.itemType) and tonumber(a.itemType)>0 then
+ local qok,q=pcall(function() return api:ItemStack(i) end); q=(qok and num(q)) or num(a.stackCount) or num(a.stack)
+ if not q or q==0 then q=num(a.stackCount) or num(a.stack) end
+ if q and q>0 then
+  local canAuction,auctionSource=AE_Report.auctionable(api,i,a)
+  rows[#rows+1]={slot=i,id=a.itemType,grade=num(a.itemGrade) or -1,name=clean(a.name),q=q,bound=clean(a.soul_bound),sell= a.sellable==true and 'true' or (a.sellable==false and 'false' or 'unknown'),canAuction461=canAuction,auctionSource461=auctionSource}
+ else unknown=unknown+1 end
+ end end
+ return {rows=rows,errors=errors,unknown=unknown,mode=mode}
+ end
+ local a=attempt(source=='bag' and 2 or 1)
+ local b=source=='bag' and (#a.rows==0 or a.errors>0 or a.unknown>0) and attempt(1) or nil
+ if b then diag('bag сигнатуры: (1,slot)='..#a.rows..' ошибок '..a.errors..'; (slot)='..#b.rows..' ошибок '..b.errors)
+ if (b.errors+b.unknown<a.errors+a.unknown) or (b.errors+b.unknown==a.errors+a.unknown and #b.rows>#a.rows) then a=b end end
+ local cok,c=pcall(function() return api:CountItems() end); c=cok and num(c) or nil
+ if a.errors>0 or a.unknown>0 or (#a.rows==0 and c~=0) or (c and #a.rows~=c) then diag(source..': '..#a.rows..' слотов, ошибок '..a.errors..', без количества '..a.unknown..'. Старый снимок не заменен.'); return end
+ if auto and source=='bank' and (not c or c==0 or #a.rows~=c) then return end
+ getDB().inventory[source]={time=stamp(),capacity=cap,rows=a.rows,count=c,mode=a.mode}; diag(source..': '..#a.rows..'/'..cap..' слотов.')
+ if not auto then save() end
+ return true
+end
+local function walletValue(v)
+ return v and string.format('%.0f',v) or 'manual_required'
+end
+local function diffSignature(v,keys)
+ if type(v)~='table' then return '' end
+ local out={}
+ for _,k in ipairs(keys) do out[#out+1]=tostring(v[k] or '') end
+ return table.concat(out,'|')
+end
+local function diffMap(previous,current,keys)
+ local added,removed,changed=0,0,0
+ if type(previous)~='table' then return added,removed,changed end
+ for id,value in pairs(current or {}) do
+  if previous[id]==nil then added=added+1
+  elseif diffSignature(previous[id],keys)~=diffSignature(value,keys) then changed=changed+1 end
+ end
+ for id in pairs(previous) do if (current or {})[id]==nil then removed=removed+1 end end
+ return added,removed,changed
+end
+local function delta(previous,current,key)
+ local a=previous and previous.wallet and num(previous.wallet[key]) or nil
+ local b=current and current.wallet and num(current.wallet[key]) or nil
+ return a and b and string.format('%.0f',b-a) or 'unavailable'
+end
+local function diff471(previous,current)
+ if type(previous)~='table' then
+  return 'DIFF471 baseline=none ownLotsAdded=0 ownLotsRemoved=0 ownLotsChanged=0 bidsAdded=0 bidsRemoved=0 bidsChanged=0 goldCopperDelta=unavailable laborDelta=unavailable maxLaborDelta=unavailable'
+ end
+ local la,lr,lc=diffMap(previous.lots,current.lots,{'buy','qty','unit'})
+ local ba,br,bc=diffMap(previous.bids,current.bids,{'state','bidState','myBid','bidPrice','manualMine'})
+ return 'DIFF471 baseline=previousAt:'..(previous.time or 'unavailable')..' ownLotsAdded='..la..' ownLotsRemoved='..lr..' ownLotsChanged='..lc..
+  ' bidsAdded='..ba..' bidsRemoved='..br..' bidsChanged='..bc..' goldCopperDelta='..delta(previous,current,'goldCopper')..
+  ' laborDelta='..delta(previous,current,'labor')..' maxLaborDelta='..delta(previous,current,'maxLabor')
+end
+local pendingExportSnapshot=nil
+local function allLines(compact)
+ local lines={join({'AED',stamp(),'AE110 MARKET SNAPSHOT','END'},';')}; local d=getDB(); local rejected=0
+
+ local p=d.packScan
+ local function put(t,s) lines[#lines+1]=join({'AED',t,clean(s),'END'},';') end
+ local now=stamp()
+ local money,lp,maxLP,walletDiag,walletSource=AE_Report.walletInfo(d.wallet471)
+ put(now,'ECONOMIST version='..VERSION..' auctionFee='..string.format('%.6g',fee))
+ put(now,'DIAG_WALLET '..(walletDiag or 'недоступно'))
+ put(now,'WALLET goldCopper='..walletValue(money)..' labor='..walletValue(lp)..' maxLabor='..walletValue(maxLP)..' source='..(walletSource or 'manual'))
+ if visibleRequest then put(stamp(),'VISIBLE_PAGES_START_430') end
+ if inventoryNote then put(stamp(),inventoryNote) end
+ local keys={}
+ for k,v in pairs(fieldsSeen) do keys[#keys+1]=k..'='..v end
+ table.sort(keys)
+ if #keys>0 then put(stamp(),'AUCTION_FIELDS '..table.concat(keys,',')) end
+ for src,a in pairs(d.inventory) do if type(a)=='table' and type(a.rows)=='table' and num(a.capacity) and savedTime(a)~='' then put(a.time,'INVENTORY '..src..' slots='..#a.rows..'/'..a.capacity) end end
+ if compact then put(now,'ECONOMIST exportMode=compact')
+ elseif p then
+  put(p.time,'PACK_SCAN '..p.status..' routes='..p.done..'/'..p.total..' skipped='..p.skipped..' invalid='..p.invalid..' empty='..p.empty)
+  if p.shape then put(p.time,'PACK_FIELDS '..p.shape) end
+  for _,q in ipairs(p.rows) do
+   put(q.time,'PACK '..q.a..' '..q.src..' -> '..q.b..' '..q.dst..' item='..q.id..' '..q.name..' ratio='..q.ratio..'%')
+  end
+ else put(stamp(),'PACK_SCAN none') end
+ if d.wideReport then for _,l in ipairs(d.wideReport.lines) do if d.wideReport.collector or l:find('Пройдено',1,true) then put(d.wideReport.time,l) end end end
+ if d.scanDiff471 and d.lastScan471 then put(d.lastScan471.time,d.scanDiff471) end
+ local catalog,catalogAvailable=AE_Report.loadCatalog()
+ AE_Report.seedCatalog471(catalog,d.lastScan471,d.wideLots,bidBook)
+ put(now,AE_Report.catalog471(catalog,d.lastScan471,catalogAvailable))
+ if d.timing471 then for _,line in ipairs(d.timing471.lines) do put(d.timing471.time,line) end end
+ if d.focus42 then put(d.focus42.time,'FOCUS exact='..d.focus42.query..' lots='..d.focus42.count) end
+ local ownSnapshot=AE_Own.report(d,put,stamp,serverEndHHMM,gold,compact)
+ local exportSnapshot={time=now,wallet={goldCopper=money,labor=lp,maxLabor=maxLP,source=walletSource},
+  bids=(ownSnapshot and ownSnapshot.bids) or {},lots=(ownSnapshot and ownSnapshot.lots) or {}}
+ put(now,diff471(d.lastExport471,exportSnapshot))
+ local bidIds={}
+ for id in pairs(bidBook) do bidIds[#bidIds+1]=id end
+ table.sort(bidIds)
+ local candidates=0
+ for _,id in ipairs(bidIds) do
+  local r=bidBook[id]
+  local candidate=AE_Report.minBid(r)
+  if candidate then candidates=candidates+1 end
+  local left=num(r.left44)
+  if not compact then
+   lines[#lines+1]=join({'AEB',r.time,r.itemType,r.grade,clean(r.name),id,r.stackCount,r.bidPriceStr,num(r.directPriceStr) or 0,left and string.format('%.0f',left) or '?',candidate and 1 or 0,'END'},';')
+  elseif candidate then
+   put(r.time,'MIN_BID461 minBidFlag=1 articleId='..id..' item='..r.itemType..' grade='..r.grade..
+    ' stack='..r.stackCount..' bidCopper='..r.bidPriceStr..' buyoutCopper='..(num(r.directPriceStr) or '?')..
+    ' leftSeconds='..(left or '?')..' name='..r.name)
+  end
+ end
+ put(now,'MIN_BID461 count='..candidates..' maxBuyoutRatio=0.5 includesNoBuyout=1')
+ local lowest={}
+ for _,r in ipairs(d.wideLots or {}) do
+  local price,quantity=eligible(r)
+  if price then
+   local k=key(r)
+   local unit=price/quantity
+   if not lowest[k] or unit<lowest[k] then lowest[k]=unit end
+  end
+  if not compact then
+   lines[#lines+1]=join({'AEL',r.time,r.itemType,r.grade,clean(r.name),r.articleId,r.stackCount,r.directPriceStr,r.auctionOnly,r.page,'END'},';')
+  end
+ end
+ local function addGroup(fn)
+  local group={}; local ok,err=pcall(fn,group)
+  if ok then for _,line in ipairs(group) do lines[#lines+1]=line end else rejected=rejected+1; log('Пропущена неполная старая запись: '..clean(err)) end
+ end
+ local compared,closer1,closer14,tied=0,0,0,0
+ for _,a in pairs(d.asr) do if validHistory(a) then
+  local current=lowest[tostring(a.id)..':'..a.grade]
+  local closest=AE_Report.historyCheck(a.rows,current)
+  if closest~='unavailable' then
+   compared=compared+1
+   if closest=='1' then closer1=closer1+1 elseif closest=='14' then closer14=closer14+1 else tied=tied+1 end
+  end
+  if not compact and current then
+   put(now,'HISTCHECK471 item='..a.id..' grade='..a.grade..' currentUnitCopper='..string.format('%.4f',current)..
+    ' row1MinCopper='..a.rows[1].min..' row1Volume='..a.rows[1].volume..
+    ' row14MinCopper='..a.rows[14].min..' row14Volume='..a.rows[14].volume..
+    ' closestRow='..closest..' historyAt='..a.time..' name='..a.name)
+  end
+  if not compact then
+   local dates={}
+   for _,r in ipairs(a.rows) do
+    lines[#lines+1]=join({'AEH',a.time,a.id,a.grade,clean(a.name),r.i,r.week,r.day,r.min,r.max,r.volume,'END'},';')
+    dates[#dates+1]=r.date461 or 'unknown'
+   end
+   local newest,window,n,median,avg,ratio=AE_Report.historyStats(a.rows)
+   local floor,floorReason=AE_Report.floor7(a.rows)
+   put(a.time,'HISTORY461 item='..a.id..' grade='..a.grade..' newestRow=14 newestDate='..newest..
+    ' dates1to14='..table.concat(dates,',')..' window='..window..' saleDays='..n..
+    ' median7Copper='..(median and string.format('%.1f',median) or 'unknown')..
+    ' mean7Copper='..(avg and string.format('%.1f',avg) or 'unknown')..
+    ' maxMin7='..(ratio and string.format('%.3f',ratio) or 'unknown')..' distorted='..(ratio and (ratio>=10 and 'true' or 'false') or 'unknown')..
+    ' floor7='..(floor and string.format('%.1f',floor) or ('none floor7Reason='..floorReason)))
+  end
+ else rejected=rejected+1 end end
+ put(now,'HISTCHECK471 compared='..compared..' closer1='..closer1..' closer14='..closer14..' ties='..tied..
+  ' share14='..(compared>0 and string.format('%.4f',closer14/compared) or 'unknown')..' scope=observed_only')
+ if not compact then for src,a in pairs(d.inventory) do addGroup(function(g)
+  assert((src=='bag' or src=='bank') and savedTime(a)~='' and num(a.capacity) and type(a.rows)=='table','inventory snapshot')
+  g[#g+1]=join({'AEM',a.time,src,a.capacity,#a.rows,'END'},';');local seen={}
+  for _,r in ipairs(a.rows) do assert(num(r.slot) and r.slot>=1 and r.slot<=a.capacity and not seen[r.slot] and num(r.id) and (num(r.grade) or r.grade==-1) and num(r.q) and r.q>0 and type(r.name)=='string','inventory row');seen[r.slot]=true;g[#g+1]=join({'AEI',a.time,src,r.slot,r.id,r.grade,clean(r.name),r.q,clean(r.bound),clean(r.sell),'END'},';') end
+  for _,r in ipairs(a.rows) do
+   local auctionable,source=AE_Report.auctionableSnapshot(r)
+   g[#g+1]=join({'AED',a.time,'AUCTIONABLE461 src='..src..' slot='..r.slot..' item='..r.id..
+    ' canAuction='..auctionable..' source='..source..' name='..clean(r.name),'END'},';')
+  end
+ end) end end
+ for _,a in ipairs(d.diagnostics) do if savedTime(a)~='' and type(a.msg)=='string' then lines[#lines+1]=join({'AED',a.time,clean(a.msg),'END'},';') else rejected=rejected+1 end end
+ if rejected>0 then lines[#lines+1]=join({'AED',stamp(),'Incomplete legacy groups excluded: '..rejected,'END'},';') end
+ pendingExportSnapshot=exportSnapshot
+ return lines
+end
+local exportPages,exportPage,exportId={},1,''
+local exportSerial=0
+local function packBytes(s)
+ local dict,out={},{}; local i,n=1,#s
+ local function remember(j)
+  if j+2>n then return end
+  local k=s:sub(j,j+2); local h=dict[k]
+  if not h then h={};dict[k]=h end
+  h[#h+1]=j; if #h>32 then table.remove(h,1) end
+ end
+ while i<=n do
+  local flags,body=0,{}
+  for bit=0,7 do
+   if i>n then break end
+   local best,dist=0,0; local h=dict[s:sub(i,i+2)]
+   if h then for p=#h,1,-1 do
+    local j=h[p]; if i-j>2048 then break end
+    local l=0; while l<34 and i+l<=n and s:byte(j+l)==s:byte(i+l) do l=l+1 end
+    if l>best then best=l;dist=i-j end; if l==34 then break end
+   end end
+   local count=1
+   if best>=3 then
+    flags=flags+2^bit; local v=(dist-1)*32+(best-3)
+    body[#body+1]=string.char(math.floor(v/256),v%256); count=best
+   else body[#body+1]=s:sub(i,i) end
+   for j=i,i+count-1 do remember(j) end; i=i+count
+  end
+  out[#out+1]=string.char(flags)..table.concat(body)
+ end
+ return table.concat(out)
