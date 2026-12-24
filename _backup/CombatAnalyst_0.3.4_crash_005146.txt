@@ -1,0 +1,68 @@
+00:51:46> <CRITICAL EXCEPTION>
+00:51:46> Exception Code: 0xC0000005
+00:51:46> Exception Addr: 0x0033:0x0000000030439e72
+00:51:46> Exception Description: EXCEPTION_ACCESS_VIOLATION
+Attempt to read from address 0x0000000000000018
+The memory could not be "read"
+00:51:46> UI last call method : 
+widget name : ArcheRageCombatAnalystWindow
+function(Action) name : OnUpdate
+
+00:51:46> UI removed last widget info: 
+widget name : devWindow.rightSection.bigButtonView.radioButtons.frame[1]widget type: emptywidget
+
+00:51:46> Virtual Memory Usage: 652Mb
+00:51:46> Cannot Initialize Symbol Engine!
+00:51:46> Dumping AMD64 registers
+00:51:46> rax=0000000000000001 rbx=0000000000000000 rcx=0000000000000000 rdx=000000000015ec58 rsi=00000000000000b4
+00:51:46> rdi=0000000000000002 rip=00007ffa22cbeeac rsp=000000000015ff90 rbp=0000000140189000
+00:51:46> r8=0000000000000002 r9=000000013a7e1f94 r10=0000000000000002 r11=000000013ce7f6ec
+00:51:46> r12=0000000000000000 r13=0000000000000000 r14=0000000000000000 r15=0000000000000000
+00:51:46> CF=false PF=false ZF=false SF=false OF=false
+00:51:46> =============================================================================
+00:51:46> Starting stack-walking
+00:51:46> function=0x0000000030439e72
+00:51:46> function=0x0000000030437c10
+00:51:46> function=0x00000000397534f0
+00:51:46> function=0x0000000030440c3b
+00:51:46> function=0x000000003047ddb7
+00:51:46> function=0x000000003047de49
+00:51:46> function=0x000000003047d091
+00:51:46> function=0x000000003047e02e
+00:51:46> function=0x00000000304753c0
+00:51:46> function=0x0000000030477f1d
+00:51:46> function=0x000000003047ddb7
+00:51:46> function=0x000000003049104f
+00:51:46> function=0x000000003047df23
+00:51:46> function=0x000000003047d091
+00:51:46> function=0x000000003047df90
+00:51:46> function=0x000000003047826c
+00:51:46> function=0x0000000030478328
+00:51:46> function=0x000000003047ddb7
+00:51:46> function=0x000000003049104f
+00:51:46> function=0x000000003047de58
+00:51:46> function=0x000000003047d091
+00:51:46> function=0x000000003047e02e
+00:51:46> function=0x00000000304753c0
+00:51:46> function=0x0000000030477f1d
+00:51:46> function=0x000000003047ddb7
+00:51:46> function=0x000000003049104f
+00:51:46> function=0x000000003047de58
+00:51:46> function=0x000000003047d091
+00:51:46> function=0x000000003047e02e
+00:51:46> function=0x00000000304753c0
+00:51:46> function=0x0000000030438be4
+00:51:46> function=0x00000000394ae4ba
+00:51:46> function=0x00000000394e1fcb
+00:51:46> function=0x00000000394246c4
+00:51:46> function=0x00000000394266bc
+00:51:46> function=0x00000000306cd196
+00:51:46> function=0x000000003927b345
+00:51:46> function=0x000000003986beb7
+00:51:46> function=0x00000000398702fc
+00:51:46> function=0x0000000140003198
+00:51:46> function=0x0000000140003697
+00:51:46> function=0x00007ffa2221dda7
+00:51:46> function=0x00007ffa22cbeeac
+00:51:46> Ended stack-walking...
+00:51:46> =============================================================================

@@ -1,0 +1,115 @@
+-- Read-only report helpers. API sources are recorded in README.txt.
+AE_Report={}
+local R=AE_Report
+local function uint(v)
+ local n=tonumber(v)
+ if n and n>=0 and n<=9007199254740991 and n%1==0 then return n end
+end
+local function read(f)
+ local ok,v=pcall(f)
+ if ok then return v end
+end
+function R.walletInfo(manual)
+ local diagnostics={}
+ local function imported(id)
+  local ok,value=pcall(function() return ADDON:ImportAPI(id) end)
+  diagnostics[#diagnostics+1]='ImportAPI'..id..'='..(ok and value~=false and 'OK' or 'недоступно')
+ end
+ local function probe(label,fn)
+  local ok,value=pcall(fn)
+  diagnostics[#diagnostics+1]=label..'='..(ok and value~=nil and 'OK' or 'недоступно')..(ok and value~=nil and '('..type(value)..')' or '')
+  return value
+ end
+ -- These are the only wallet getters already used by this addon. No API names are guessed here.
+ imported(32);imported(39);imported(51)
+ local money=uint(probe('X2Util.GetMyMoneyString',function() return X2Util:GetMyMoneyString() end))
+ local lp=uint(probe('X2Player.GetGlobalLaborPower',function() return X2Player:GetGlobalLaborPower() end))
+ local max=uint(probe('X2Player.GetMaxLaborPower',function() return X2Player:GetMaxLaborPower() end))
+ local usingLocal=probe('X2Player.IsUsingLocalLaborPower',function() return X2Player:IsUsingLocalLaborPower() end)
+ local localLP=uint(probe('X2Player.GetLocalLaborPower',function() return X2Player:GetLocalLaborPower() end))
+ local localMax=uint(probe('X2Player.GetMaxLocalLaborPower',function() return X2Player:GetMaxLocalLaborPower() end))
+ if usingLocal==true then
+  lp=lp and localLP and uint(lp+localLP)
+  max=max and localMax and uint(max+localMax)
+ elseif usingLocal~=false then lp,max=nil,nil end
+ diagnostics[#diagnostics+1]='walletValues='..(money and lp and max and 'OK' or 'недоступно')
+ local manualMoney=type(manual)=='table' and uint(manual.goldCopper) or nil
+ local manualLP=type(manual)=='table' and uint(manual.labor) or nil
+ local manualMax=type(manual)=='table' and uint(manual.maxLabor) or nil
+ if manualMoney and manualLP and manualMax then
+  return manualMoney,manualLP,manualMax,table.concat(diagnostics,' '),'manual'
+ end
+ if money and lp and max then return money,lp,max,table.concat(diagnostics,' '),'client' end
+ return nil,nil,nil,table.concat(diagnostics,' '),'manual'
+end
+function R.wallet()
+ local money,lp,max=R.walletInfo()
+ return money,lp,max
+end
+function R.minBid(r)
+ local bid,buy=uint(r.bidPriceStr),uint(r.directPriceStr)
+ return r.stackCount==1 and bid~=nil and bid>0 and
+  (buy==0 or (buy~=nil and bid<=math.floor(buy/2)) or (buy==nil and r.auctionOnly=='true'))
+end
+function R.auctionable(api,slot,info)
+ local bound=read(function() return api:IsSoulBoundedItem(slot) end)
+ if bound==true or (bound==nil and (info.soul_bound==1 or info.soul_bound=='1')) then return 'false','soul_bound' end
+ -- Vendor sellability and absence of binding are not proof of auction eligibility.
+ return 'unknown','no_auction_check'
+end
+local function date(p)
+ if type(p)~='table' then return end
+ local y,m,d=uint(p.year),uint(p.month),uint(p.day)
+ if not y or y<1 or y>9999 or not m or m<1 or m>12 or not d then return end
+ local days={31,(y%400==0 or (y%4==0 and y%100~=0)) and 29 or 28,31,30,31,30,31,31,30,31,30,31}
+ if d>=1 and d<=days[m] then return string.format('%04d-%02d-%02d',y,m,d) end
+end
+function R.historyDates(rows)
+ local p=read(function() return X2Auction:GetMarkerPricePeriod() end)
+ if type(p)~='table' or #p~=14 then return end
+ local dates={}
+ for i=1,14 do
+  -- The stock chart maps column i to period #periods - i + 1.
+  dates[i]=date(p[15-i])
+  if not dates[i] or (i>1 and dates[i]<=dates[i-1]) then return end
+ end
+ for i=1,14 do rows[i].date461=dates[i] end
+end
+function R.historyStats(rows)
+ local days,lo,hi={}
+ local dated=type(rows[14].date461)=='string'
+ local window=dated and 'dated' or 'client_order'
+ local newest=rows[14].date461 or 'unknown'
+ local sum=0
+ for i=8,14 do
+  local r=rows[i]
+  local volume,day,mn,mx=uint(r.volume),uint(r.day),uint(r.min),uint(r.max)
+  if volume and volume>0 and day and day>0 then
+   days[#days+1]=day;sum=sum+day
+   if mn and mn>0 then lo=math.min(lo or mn,mn) end
+   if mx and mx>0 then hi=math.max(hi or mx,mx) end
+  end
+ end
+ table.sort(days)
+ local n=#days
+ local median=n>0 and (days[math.floor((n+1)/2)]+days[math.floor(n/2)+1])/2 or nil
+ local ratio=lo and hi and hi>=lo and hi/lo or nil
+ return newest,window,n,median,n>0 and sum/n or nil,ratio
+end
+function R.softEnd(total,page,retry) return total==50 and page>1 and retry==true end
+function R.coverage(s,previous,now)
+ local ids,n,added,removed={},0,0,0
+ local scope=s.verifySet and 'verify' or 'wide'
+ local complete=s.finished and not s.resumed461
+ local comparable=complete and previous and previous.scope==scope and type(previous.ids)=='table'
+ for id in pairs(s.observed) do
+  ids[id]=true;n=n+1
+  if comparable and not previous.ids[id] then added=added+1 end
+ end
+ if comparable then for id in pairs(previous.ids) do if not ids[id] then removed=removed+1 end end end
+ local text='COVERAGE461 scope='..scope..' unique='..n..' priced='..s.count..' holes='..s.holes..
+  ' softEnds='..(s.softEnds or 0)..' scan='..(s.finished and 'finished' or 'paused')..' resumed='..(s.resumed461 and '1' or '0')
+ if comparable then text=text..' previous='..previous.count..' previousHoles='..previous.holes..
+  ' previousSoftEnds='..previous.softEnds..' added='..added..' removed='..removed..' previousAt='..previous.time end
+ return text,complete and {scope=scope,ids=ids,count=n,holes=s.holes,softEnds=s.softEnds or 0,time=now} or nil
+end

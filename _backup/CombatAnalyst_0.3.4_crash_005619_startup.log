@@ -1,0 +1,885 @@
+0 begin X2Unit.UnitName  
+0 end X2Unit.UnitName  
+62 begin X2Unit.UnitName  
+62 end X2Unit.UnitName  
+529 begin X2Unit.UnitName  
+529 end X2Unit.UnitName  
+529 begin X2Player.PlayerInCombat  
+529 end X2Player.PlayerInCombat  
+529 begin X2Unit.UnitHealth  
+529 end X2Unit.UnitHealth  
+529 begin X2Unit.UnitMaxHealth  
+529 end X2Unit.UnitMaxHealth  
+529 begin X2Unit.UnitMana  
+529 end X2Unit.UnitMana  
+529 begin X2Unit.UnitMaxMana  
+529 end X2Unit.UnitMaxMana  
+529 begin X2Unit.UnitName  
+529 end X2Unit.UnitName  
+529 begin X2Unit.GetUnitId  
+529 end X2Unit.GetUnitId  
+529 begin X2Unit.UnitHealth  
+529 end X2Unit.UnitHealth  
+529 begin X2Unit.UnitMaxHealth  
+529 end X2Unit.UnitMaxHealth  
+529 begin X2Unit.UnitName  
+529 end X2Unit.UnitName  
+529 begin X2Player.PlayerInCombat  
+529 end X2Player.PlayerInCombat  
+563 begin X2Unit.UnitName  
+563 end X2Unit.UnitName  
+563 begin X2Player.PlayerInCombat  
+563 end X2Player.PlayerInCombat  
+563 begin X2Bag.Capacity  
+563 end X2Bag.Capacity  
+669 begin X2Unit.UnitName  
+669 end X2Unit.UnitName  
+669 begin X2Player.PlayerInCombat  
+669 end X2Player.PlayerInCombat  
+669 begin X2Bag.CountItems  
+669 end X2Bag.CountItems  
+699 begin X2Unit.UnitName  
+699 end X2Unit.UnitName  
+699 begin X2Player.PlayerInCombat  
+699 end X2Player.PlayerInCombat  
+699 begin X2Bag.GetBagItemInfo 1 1
+699 end X2Bag.GetBagItemInfo 1 1
+774 begin X2Unit.UnitName  
+774 end X2Unit.UnitName  
+774 begin X2Player.PlayerInCombat  
+774 end X2Player.PlayerInCombat  
+774 begin X2Bag.GetBagItemInfo 1 2
+774 end X2Bag.GetBagItemInfo 1 2
+802 begin X2Unit.UnitName  
+802 end X2Unit.UnitName  
+802 begin X2Player.PlayerInCombat  
+802 end X2Player.PlayerInCombat  
+802 begin X2Bag.GetBagItemInfo 1 3
+802 end X2Bag.GetBagItemInfo 1 3
+852 begin X2Unit.UnitName  
+852 end X2Unit.UnitName  
+852 begin X2Player.PlayerInCombat  
+852 end X2Player.PlayerInCombat  
+852 begin X2Bag.GetBagItemInfo 1 4
+852 end X2Bag.GetBagItemInfo 1 4
+879 begin X2Unit.UnitName  
+879 end X2Unit.UnitName  
+879 begin X2Player.PlayerInCombat  
+879 end X2Player.PlayerInCombat  
+879 begin X2Bag.GetBagItemInfo 1 5
+879 end X2Bag.GetBagItemInfo 1 5
+907 begin X2Unit.UnitName  
+907 end X2Unit.UnitName  
+907 begin X2Player.PlayerInCombat  
+907 end X2Player.PlayerInCombat  
+907 begin X2Bag.GetBagItemInfo 1 6
+907 end X2Bag.GetBagItemInfo 1 6
+934 begin X2Unit.UnitName  
+934 end X2Unit.UnitName  
+934 begin X2Player.PlayerInCombat  
+934 end X2Player.PlayerInCombat  
+934 begin X2Bag.GetBagItemInfo 1 7
+934 end X2Bag.GetBagItemInfo 1 7
+959 begin X2Unit.UnitName  
+959 end X2Unit.UnitName  
+959 begin X2Player.PlayerInCombat  
+959 end X2Player.PlayerInCombat  
+959 begin X2Bag.GetBagItemInfo 1 8
+959 end X2Bag.GetBagItemInfo 1 8
+984 begin X2Unit.UnitName  
+984 end X2Unit.UnitName  
+984 begin X2Player.PlayerInCombat  
+984 end X2Player.PlayerInCombat  
+984 begin X2Bag.GetBagItemInfo 1 9
+984 end X2Bag.GetBagItemInfo 1 9
+1009 begin X2Unit.UnitName  
+1009 end X2Unit.UnitName  
+1009 begin X2Player.PlayerInCombat  
+1009 end X2Player.PlayerInCombat  
+1009 begin X2Bag.GetBagItemInfo 1 10
+1009 end X2Bag.GetBagItemInfo 1 10
+1033 begin X2Unit.UnitName  
+1033 end X2Unit.UnitName  
+1033 begin X2Player.PlayerInCombat  
+1033 end X2Player.PlayerInCombat  
+1033 begin X2Unit.UnitHealth  
+1033 end X2Unit.UnitHealth  
+1033 begin X2Unit.UnitMaxHealth  
+1033 end X2Unit.UnitMaxHealth  
+1033 begin X2Unit.UnitMana  
+1033 end X2Unit.UnitMana  
+1033 begin X2Unit.UnitMaxMana  
+1033 end X2Unit.UnitMaxMana  
+1033 begin X2Unit.UnitName  
+1033 end X2Unit.UnitName  
+1033 begin X2Unit.GetUnitId  
+1033 end X2Unit.GetUnitId  
+1033 begin X2Unit.UnitHealth  
+1033 end X2Unit.UnitHealth  
+1033 begin X2Unit.UnitMaxHealth  
+1033 end X2Unit.UnitMaxHealth  
+1033 begin X2Unit.UnitName  
+1033 end X2Unit.UnitName  
+1033 begin X2Player.PlayerInCombat  
+1033 end X2Player.PlayerInCombat  
+1033 begin X2Bag.GetBagItemInfo 1 11
+1033 end X2Bag.GetBagItemInfo 1 11
+1057 begin X2Unit.UnitName  
+1057 end X2Unit.UnitName  
+1057 begin X2Player.PlayerInCombat  
+1057 end X2Player.PlayerInCombat  
+1057 begin X2Bag.GetBagItemInfo 1 12
+1057 end X2Bag.GetBagItemInfo 1 12
+1081 begin X2Unit.UnitName  
+1081 end X2Unit.UnitName  
+1081 begin X2Player.PlayerInCombat  
+1081 end X2Player.PlayerInCombat  
+1081 begin X2Bag.GetBagItemInfo 1 13
+1081 end X2Bag.GetBagItemInfo 1 13
+1105 begin X2Unit.UnitName  
+1105 end X2Unit.UnitName  
+1105 begin X2Player.PlayerInCombat  
+1105 end X2Player.PlayerInCombat  
+1105 begin X2Bag.GetBagItemInfo 1 14
+1105 end X2Bag.GetBagItemInfo 1 14
+1128 begin X2Unit.UnitName  
+1128 end X2Unit.UnitName  
+1128 begin X2Player.PlayerInCombat  
+1128 end X2Player.PlayerInCombat  
+1128 begin X2Bag.GetBagItemInfo 1 15
+1128 end X2Bag.GetBagItemInfo 1 15
+1151 begin X2Unit.UnitName  
+1151 end X2Unit.UnitName  
+1151 begin X2Player.PlayerInCombat  
+1151 end X2Player.PlayerInCombat  
+1151 begin X2Bag.GetBagItemInfo 1 16
+1151 end X2Bag.GetBagItemInfo 1 16
+1174 begin X2Unit.UnitName  
+1174 end X2Unit.UnitName  
+1174 begin X2Player.PlayerInCombat  
+1174 end X2Player.PlayerInCombat  
+1174 begin X2Bag.GetBagItemInfo 1 17
+1174 end X2Bag.GetBagItemInfo 1 17
+1197 begin X2Unit.UnitName  
+1197 end X2Unit.UnitName  
+1197 begin X2Player.PlayerInCombat  
+1197 end X2Player.PlayerInCombat  
+1197 begin X2Bag.GetBagItemInfo 1 18
+1197 end X2Bag.GetBagItemInfo 1 18
+1220 begin X2Unit.UnitName  
+1220 end X2Unit.UnitName  
+1220 begin X2Player.PlayerInCombat  
+1220 end X2Player.PlayerInCombat  
+1220 begin X2Bag.GetBagItemInfo 1 19
+1220 end X2Bag.GetBagItemInfo 1 19
+1244 begin X2Unit.UnitName  
+1244 end X2Unit.UnitName  
+1244 begin X2Player.PlayerInCombat  
+1244 end X2Player.PlayerInCombat  
+1244 begin X2Bag.GetBagItemInfo 1 20
+1244 end X2Bag.GetBagItemInfo 1 20
+1267 begin X2Unit.UnitName  
+1267 end X2Unit.UnitName  
+1267 begin X2Player.PlayerInCombat  
+1267 end X2Player.PlayerInCombat  
+1267 begin X2Bag.GetBagItemInfo 1 21
+1267 end X2Bag.GetBagItemInfo 1 21
+1290 begin X2Unit.UnitName  
+1290 end X2Unit.UnitName  
+1290 begin X2Player.PlayerInCombat  
+1290 end X2Player.PlayerInCombat  
+1290 begin X2Bag.GetBagItemInfo 1 22
+1290 end X2Bag.GetBagItemInfo 1 22
+1314 begin X2Unit.UnitName  
+1314 end X2Unit.UnitName  
+1314 begin X2Player.PlayerInCombat  
+1314 end X2Player.PlayerInCombat  
+1314 begin X2Bag.GetBagItemInfo 1 23
+1314 end X2Bag.GetBagItemInfo 1 23
+1337 begin X2Unit.UnitName  
+1337 end X2Unit.UnitName  
+1337 begin X2Player.PlayerInCombat  
+1337 end X2Player.PlayerInCombat  
+1337 begin X2Bag.GetBagItemInfo 1 24
+1337 end X2Bag.GetBagItemInfo 1 24
+1361 begin X2Unit.UnitName  
+1361 end X2Unit.UnitName  
+1361 begin X2Player.PlayerInCombat  
+1361 end X2Player.PlayerInCombat  
+1361 begin X2Bag.GetBagItemInfo 1 25
+1361 end X2Bag.GetBagItemInfo 1 25
+1386 begin X2Unit.UnitName  
+1386 end X2Unit.UnitName  
+1386 begin X2Player.PlayerInCombat  
+1386 end X2Player.PlayerInCombat  
+1386 begin X2Bag.GetBagItemInfo 1 26
+1386 end X2Bag.GetBagItemInfo 1 26
+1410 begin X2Unit.UnitName  
+1410 end X2Unit.UnitName  
+1410 begin X2Player.PlayerInCombat  
+1410 end X2Player.PlayerInCombat  
+1410 begin X2Bag.GetBagItemInfo 1 27
+1410 end X2Bag.GetBagItemInfo 1 27
+1434 begin X2Unit.UnitName  
+1434 end X2Unit.UnitName  
+1434 begin X2Player.PlayerInCombat  
+1434 end X2Player.PlayerInCombat  
+1434 begin X2Bag.GetBagItemInfo 1 28
+1434 end X2Bag.GetBagItemInfo 1 28
+1458 begin X2Unit.UnitName  
+1458 end X2Unit.UnitName  
+1458 begin X2Player.PlayerInCombat  
+1458 end X2Player.PlayerInCombat  
+1458 begin X2Bag.GetBagItemInfo 1 29
+1458 end X2Bag.GetBagItemInfo 1 29
+1481 begin X2Unit.UnitName  
+1481 end X2Unit.UnitName  
+1481 begin X2Player.PlayerInCombat  
+1481 end X2Player.PlayerInCombat  
+1481 begin X2Bag.GetBagItemInfo 1 30
+1481 end X2Bag.GetBagItemInfo 1 30
+1504 begin X2Unit.UnitName  
+1504 end X2Unit.UnitName  
+1504 begin X2Player.PlayerInCombat  
+1504 end X2Player.PlayerInCombat  
+1504 begin X2Bag.GetBagItemInfo 1 31
+1504 end X2Bag.GetBagItemInfo 1 31
+1527 begin X2Unit.UnitName  
+1527 end X2Unit.UnitName  
+1527 begin X2Player.PlayerInCombat  
+1527 end X2Player.PlayerInCombat  
+1527 begin X2Bag.GetBagItemInfo 1 32
+1527 end X2Bag.GetBagItemInfo 1 32
+1551 begin X2Unit.UnitName  
+1551 end X2Unit.UnitName  
+1551 begin X2Player.PlayerInCombat  
+1551 end X2Player.PlayerInCombat  
+1551 begin X2Unit.UnitHealth  
+1551 end X2Unit.UnitHealth  
+1551 begin X2Unit.UnitMaxHealth  
+1551 end X2Unit.UnitMaxHealth  
+1551 begin X2Unit.UnitMana  
+1551 end X2Unit.UnitMana  
+1551 begin X2Unit.UnitMaxMana  
+1551 end X2Unit.UnitMaxMana  
+1551 begin X2Unit.UnitName  
+1551 end X2Unit.UnitName  
+1551 begin X2Unit.GetUnitId  
+1551 end X2Unit.GetUnitId  
+1551 begin X2Unit.UnitHealth  
+1551 end X2Unit.UnitHealth  
+1551 begin X2Unit.UnitMaxHealth  
+1551 end X2Unit.UnitMaxHealth  
+1551 begin X2Unit.UnitName  
+1551 end X2Unit.UnitName  
+1551 begin X2Player.PlayerInCombat  
+1551 end X2Player.PlayerInCombat  
+1551 begin X2Bag.GetBagItemInfo 1 33
+1551 end X2Bag.GetBagItemInfo 1 33
+1574 begin X2Unit.UnitName  
+1574 end X2Unit.UnitName  
+1574 begin X2Player.PlayerInCombat  
+1574 end X2Player.PlayerInCombat  
+1574 begin X2Bag.GetBagItemInfo 1 34
+1574 end X2Bag.GetBagItemInfo 1 34
+1597 begin X2Unit.UnitName  
+1597 end X2Unit.UnitName  
+1597 begin X2Player.PlayerInCombat  
+1597 end X2Player.PlayerInCombat  
+1597 begin X2Bag.GetBagItemInfo 1 35
+1597 end X2Bag.GetBagItemInfo 1 35
+1620 begin X2Unit.UnitName  
+1620 end X2Unit.UnitName  
+1620 begin X2Player.PlayerInCombat  
+1620 end X2Player.PlayerInCombat  
+1620 begin X2Bag.GetBagItemInfo 1 36
+1620 end X2Bag.GetBagItemInfo 1 36
+1643 begin X2Unit.UnitName  
+1643 end X2Unit.UnitName  
+1643 begin X2Player.PlayerInCombat  
+1643 end X2Player.PlayerInCombat  
+1643 begin X2Bag.GetBagItemInfo 1 37
+1643 end X2Bag.GetBagItemInfo 1 37
+1665 begin X2Unit.UnitName  
+1665 end X2Unit.UnitName  
+1665 begin X2Player.PlayerInCombat  
+1665 end X2Player.PlayerInCombat  
+1665 begin X2Bag.GetBagItemInfo 1 38
+1665 end X2Bag.GetBagItemInfo 1 38
+1688 begin X2Unit.UnitName  
+1688 end X2Unit.UnitName  
+1688 begin X2Player.PlayerInCombat  
+1688 end X2Player.PlayerInCombat  
+1688 begin X2Bag.GetBagItemInfo 1 39
+1688 end X2Bag.GetBagItemInfo 1 39
+1711 begin X2Unit.UnitName  
+1711 end X2Unit.UnitName  
+1711 begin X2Player.PlayerInCombat  
+1711 end X2Player.PlayerInCombat  
+1711 begin X2Bag.GetBagItemInfo 1 40
+1711 end X2Bag.GetBagItemInfo 1 40
+1735 begin X2Unit.UnitName  
+1735 end X2Unit.UnitName  
+1735 begin X2Player.PlayerInCombat  
+1735 end X2Player.PlayerInCombat  
+1735 begin X2Bag.GetBagItemInfo 1 41
+1735 end X2Bag.GetBagItemInfo 1 41
+1758 begin X2Unit.UnitName  
+1758 end X2Unit.UnitName  
+1758 begin X2Player.PlayerInCombat  
+1758 end X2Player.PlayerInCombat  
+1758 begin X2Bag.GetBagItemInfo 1 42
+1758 end X2Bag.GetBagItemInfo 1 42
+1781 begin X2Unit.UnitName  
+1781 end X2Unit.UnitName  
+1781 begin X2Player.PlayerInCombat  
+1781 end X2Player.PlayerInCombat  
+1781 begin X2Bag.GetBagItemInfo 1 43
+1781 end X2Bag.GetBagItemInfo 1 43
+1805 begin X2Unit.UnitName  
+1805 end X2Unit.UnitName  
+1805 begin X2Player.PlayerInCombat  
+1805 end X2Player.PlayerInCombat  
+1805 begin X2Bag.GetBagItemInfo 1 44
+1805 end X2Bag.GetBagItemInfo 1 44
+1827 begin X2Unit.UnitName  
+1827 end X2Unit.UnitName  
+1827 begin X2Player.PlayerInCombat  
+1827 end X2Player.PlayerInCombat  
+1827 begin X2Bag.GetBagItemInfo 1 45
+1827 end X2Bag.GetBagItemInfo 1 45
+1850 begin X2Unit.UnitName  
+1850 end X2Unit.UnitName  
+1850 begin X2Player.PlayerInCombat  
+1850 end X2Player.PlayerInCombat  
+1850 begin X2Bag.GetBagItemInfo 1 46
+1850 end X2Bag.GetBagItemInfo 1 46
+1873 begin X2Unit.UnitName  
+1873 end X2Unit.UnitName  
+1873 begin X2Player.PlayerInCombat  
+1873 end X2Player.PlayerInCombat  
+1873 begin X2Bag.GetBagItemInfo 1 47
+1873 end X2Bag.GetBagItemInfo 1 47
+1873 begin X2Unit.UnitLevel  
+1873 end X2Unit.UnitLevel  
+1896 begin X2Unit.UnitName  
+1896 end X2Unit.UnitName  
+1896 begin X2Player.PlayerInCombat  
+1896 end X2Player.PlayerInCombat  
+1896 begin X2Bag.GetBagItemInfo 1 48
+1896 end X2Bag.GetBagItemInfo 1 48
+1896 begin X2Unit.UnitGearScore  
+1896 end X2Unit.UnitGearScore  
+1919 begin X2Unit.UnitName  
+1919 end X2Unit.UnitName  
+1919 begin X2Player.PlayerInCombat  
+1919 end X2Player.PlayerInCombat  
+1919 begin X2Bag.GetBagItemInfo 1 49
+1919 end X2Bag.GetBagItemInfo 1 49
+1919 begin X2Unit.UnitHealthInfo  
+1919 end X2Unit.UnitHealthInfo  
+1941 begin X2Unit.UnitName  
+1941 end X2Unit.UnitName  
+1941 begin X2Player.PlayerInCombat  
+1941 end X2Player.PlayerInCombat  
+1941 begin X2Bag.GetBagItemInfo 1 50
+1941 end X2Bag.GetBagItemInfo 1 50
+1941 begin X2Unit.UnitManaInfo  
+1941 end X2Unit.UnitManaInfo  
+1964 begin X2Unit.UnitName  
+1964 end X2Unit.UnitName  
+1964 begin X2Player.PlayerInCombat  
+1964 end X2Player.PlayerInCombat  
+1964 begin X2Bag.GetBagItemInfo 1 51
+1964 end X2Bag.GetBagItemInfo 1 51
+1964 begin X2Unit.UnitInfo  
+1964 end X2Unit.UnitInfo  
+1987 begin X2Unit.UnitName  
+1987 end X2Unit.UnitName  
+1987 begin X2Player.PlayerInCombat  
+1987 end X2Player.PlayerInCombat  
+1987 begin X2Bag.GetBagItemInfo 1 52
+1987 end X2Bag.GetBagItemInfo 1 52
+1987 begin X2Unit.UnitModifierInfo  
+1987 end X2Unit.UnitModifierInfo  
+2010 begin X2Unit.UnitName  
+2010 end X2Unit.UnitName  
+2010 begin X2Player.PlayerInCombat  
+2010 end X2Player.PlayerInCombat  
+2010 begin X2Bag.GetBagItemInfo 1 53
+2010 end X2Bag.GetBagItemInfo 1 53
+2010 begin X2Ability.GetAllMyActabilityInfos  
+2010 end X2Ability.GetAllMyActabilityInfos  
+2034 begin X2Unit.UnitName  
+2034 end X2Unit.UnitName  
+2034 begin X2Player.PlayerInCombat  
+2034 end X2Player.PlayerInCombat  
+2034 begin X2Bag.GetBagItemInfo 1 54
+2034 end X2Bag.GetBagItemInfo 1 54
+2034 begin X2Unit.GetTargetAbilityTemplates  
+2034 end X2Unit.GetTargetAbilityTemplates  
+2057 begin X2Unit.UnitName  
+2057 end X2Unit.UnitName  
+2057 begin X2Player.PlayerInCombat  
+2057 end X2Player.PlayerInCombat  
+2057 begin X2Unit.UnitHealth  
+2057 end X2Unit.UnitHealth  
+2057 begin X2Unit.UnitMaxHealth  
+2057 end X2Unit.UnitMaxHealth  
+2057 begin X2Unit.UnitMana  
+2057 end X2Unit.UnitMana  
+2057 begin X2Unit.UnitMaxMana  
+2057 end X2Unit.UnitMaxMana  
+2057 begin X2Unit.UnitName  
+2057 end X2Unit.UnitName  
+2057 begin X2Unit.GetUnitId  
+2057 end X2Unit.GetUnitId  
+2057 begin X2Unit.UnitHealth  
+2057 end X2Unit.UnitHealth  
+2057 begin X2Unit.UnitMaxHealth  
+2057 end X2Unit.UnitMaxHealth  
+2057 begin X2Unit.UnitName  
+2057 end X2Unit.UnitName  
+2057 begin X2Player.PlayerInCombat  
+2057 end X2Player.PlayerInCombat  
+2057 begin X2Bag.GetBagItemInfo 1 55
+2057 end X2Bag.GetBagItemInfo 1 55
+2057 begin X2Ability.GetActiveAbility  
+2057 end X2Ability.GetActiveAbility  
+2081 begin X2Unit.UnitName  
+2081 end X2Unit.UnitName  
+2081 begin X2Player.PlayerInCombat  
+2081 end X2Player.PlayerInCombat  
+2081 begin X2Bag.GetBagItemInfo 1 56
+2081 end X2Bag.GetBagItemInfo 1 56
+2081 begin X2Player.PlayerInCombat  
+2081 end X2Player.PlayerInCombat  
+2105 begin X2Unit.UnitName  
+2105 end X2Unit.UnitName  
+2105 begin X2Player.PlayerInCombat  
+2105 end X2Player.PlayerInCombat  
+2105 begin X2Bag.GetBagItemInfo 1 57
+2105 end X2Bag.GetBagItemInfo 1 57
+2105 begin X2Equipment.GetEquippedItemType 1 
+2105 end X2Equipment.GetEquippedItemType 1 
+2129 begin X2Unit.UnitName  
+2129 end X2Unit.UnitName  
+2129 begin X2Player.PlayerInCombat  
+2129 end X2Player.PlayerInCombat  
+2129 begin X2Bag.GetBagItemInfo 1 58
+2129 end X2Bag.GetBagItemInfo 1 58
+2129 begin X2Equipment.GetEquippedItemTooltipInfo 1 
+2129 end X2Equipment.GetEquippedItemTooltipInfo 1 
+2154 begin X2Unit.UnitName  
+2154 end X2Unit.UnitName  
+2154 begin X2Player.PlayerInCombat  
+2154 end X2Player.PlayerInCombat  
+2154 begin X2Bag.GetBagItemInfo 1 59
+2154 end X2Bag.GetBagItemInfo 1 59
+2179 begin X2Unit.UnitName  
+2179 end X2Unit.UnitName  
+2179 begin X2Player.PlayerInCombat  
+2179 end X2Player.PlayerInCombat  
+2179 begin X2Bag.GetBagItemInfo 1 60
+2179 end X2Bag.GetBagItemInfo 1 60
+2179 begin X2Equipment.GetEquippedItemType 2 
+2179 end X2Equipment.GetEquippedItemType 2 
+2203 begin X2Unit.UnitName  
+2203 end X2Unit.UnitName  
+2203 begin X2Player.PlayerInCombat  
+2203 end X2Player.PlayerInCombat  
+2203 begin X2Bag.GetBagItemInfo 1 61
+2203 end X2Bag.GetBagItemInfo 1 61
+2203 begin X2Equipment.GetEquippedItemTooltipInfo 2 
+2203 end X2Equipment.GetEquippedItemTooltipInfo 2 
+2228 begin X2Unit.UnitName  
+2228 end X2Unit.UnitName  
+2228 begin X2Player.PlayerInCombat  
+2228 end X2Player.PlayerInCombat  
+2228 begin X2Bag.GetBagItemInfo 1 62
+2228 end X2Bag.GetBagItemInfo 1 62
+2228 begin X2Equipment.GetEquippedItemType 3 
+2228 end X2Equipment.GetEquippedItemType 3 
+2252 begin X2Unit.UnitName  
+2252 end X2Unit.UnitName  
+2252 begin X2Player.PlayerInCombat  
+2252 end X2Player.PlayerInCombat  
+2252 begin X2Bag.GetBagItemInfo 1 63
+2252 end X2Bag.GetBagItemInfo 1 63
+2252 begin X2Equipment.GetEquippedItemTooltipInfo 3 
+2252 end X2Equipment.GetEquippedItemTooltipInfo 3 
+2276 begin X2Unit.UnitName  
+2276 end X2Unit.UnitName  
+2276 begin X2Player.PlayerInCombat  
+2276 end X2Player.PlayerInCombat  
+2276 begin X2Bag.GetBagItemInfo 1 64
+2276 end X2Bag.GetBagItemInfo 1 64
+2276 begin X2Equipment.GetEquippedItemType 4 
+2276 end X2Equipment.GetEquippedItemType 4 
+2300 begin X2Unit.UnitName  
+2300 end X2Unit.UnitName  
+2300 begin X2Player.PlayerInCombat  
+2300 end X2Player.PlayerInCombat  
+2300 begin X2Bag.GetBagItemInfo 1 65
+2300 end X2Bag.GetBagItemInfo 1 65
+2300 begin X2Equipment.GetEquippedItemTooltipInfo 4 
+2300 end X2Equipment.GetEquippedItemTooltipInfo 4 
+2324 begin X2Unit.UnitName  
+2324 end X2Unit.UnitName  
+2324 begin X2Player.PlayerInCombat  
+2324 end X2Player.PlayerInCombat  
+2324 begin X2Bag.GetBagItemInfo 1 66
+2324 end X2Bag.GetBagItemInfo 1 66
+2324 begin X2Equipment.GetEquippedItemType 5 
+2324 end X2Equipment.GetEquippedItemType 5 
+2347 begin X2Unit.UnitName  
+2347 end X2Unit.UnitName  
+2347 begin X2Player.PlayerInCombat  
+2347 end X2Player.PlayerInCombat  
+2347 begin X2Bag.GetBagItemInfo 1 67
+2347 end X2Bag.GetBagItemInfo 1 67
+2347 begin X2Equipment.GetEquippedItemTooltipInfo 5 
+2347 end X2Equipment.GetEquippedItemTooltipInfo 5 
+2371 begin X2Unit.UnitName  
+2371 end X2Unit.UnitName  
+2371 begin X2Player.PlayerInCombat  
+2371 end X2Player.PlayerInCombat  
+2371 begin X2Bag.GetBagItemInfo 1 68
+2371 end X2Bag.GetBagItemInfo 1 68
+2371 begin X2Equipment.GetEquippedItemType 6 
+2371 end X2Equipment.GetEquippedItemType 6 
+2395 begin X2Unit.UnitName  
+2395 end X2Unit.UnitName  
+2395 begin X2Player.PlayerInCombat  
+2395 end X2Player.PlayerInCombat  
+2395 begin X2Bag.GetBagItemInfo 1 69
+2395 end X2Bag.GetBagItemInfo 1 69
+2395 begin X2Equipment.GetEquippedItemTooltipInfo 6 
+2395 end X2Equipment.GetEquippedItemTooltipInfo 6 
+2418 begin X2Unit.UnitName  
+2418 end X2Unit.UnitName  
+2418 begin X2Player.PlayerInCombat  
+2418 end X2Player.PlayerInCombat  
+2418 begin X2Bag.GetBagItemInfo 1 70
+2418 end X2Bag.GetBagItemInfo 1 70
+2418 begin X2Equipment.GetEquippedItemType 7 
+2418 end X2Equipment.GetEquippedItemType 7 
+2442 begin X2Unit.UnitName  
+2442 end X2Unit.UnitName  
+2442 begin X2Player.PlayerInCombat  
+2442 end X2Player.PlayerInCombat  
+2442 begin X2Bag.GetBagItemInfo 1 71
+2442 end X2Bag.GetBagItemInfo 1 71
+2442 begin X2Equipment.GetEquippedItemTooltipInfo 7 
+2442 end X2Equipment.GetEquippedItemTooltipInfo 7 
+2466 begin X2Unit.UnitName  
+2466 end X2Unit.UnitName  
+2466 begin X2Player.PlayerInCombat  
+2466 end X2Player.PlayerInCombat  
+2466 begin X2Bag.GetBagItemInfo 1 72
+2466 end X2Bag.GetBagItemInfo 1 72
+2466 begin X2Equipment.GetEquippedItemType 8 
+2466 end X2Equipment.GetEquippedItemType 8 
+2490 begin X2Unit.UnitName  
+2490 end X2Unit.UnitName  
+2490 begin X2Player.PlayerInCombat  
+2490 end X2Player.PlayerInCombat  
+2490 begin X2Bag.GetBagItemInfo 1 73
+2490 end X2Bag.GetBagItemInfo 1 73
+2490 begin X2Equipment.GetEquippedItemTooltipInfo 8 
+2490 end X2Equipment.GetEquippedItemTooltipInfo 8 
+2513 begin X2Unit.UnitName  
+2513 end X2Unit.UnitName  
+2513 begin X2Player.PlayerInCombat  
+2513 end X2Player.PlayerInCombat  
+2513 begin X2Bag.GetBagItemInfo 1 74
+2513 end X2Bag.GetBagItemInfo 1 74
+2513 begin X2Equipment.GetEquippedItemType 9 
+2513 end X2Equipment.GetEquippedItemType 9 
+2537 begin X2Unit.UnitName  
+2537 end X2Unit.UnitName  
+2537 begin X2Player.PlayerInCombat  
+2537 end X2Player.PlayerInCombat  
+2537 begin X2Bag.GetBagItemInfo 1 75
+2537 end X2Bag.GetBagItemInfo 1 75
+2537 begin X2Equipment.GetEquippedItemTooltipInfo 9 
+2537 end X2Equipment.GetEquippedItemTooltipInfo 9 
+2560 begin X2Unit.UnitName  
+2560 end X2Unit.UnitName  
+2560 begin X2Player.PlayerInCombat  
+2560 end X2Player.PlayerInCombat  
+2560 begin X2Unit.UnitHealth  
+2560 end X2Unit.UnitHealth  
+2560 begin X2Unit.UnitMaxHealth  
+2560 end X2Unit.UnitMaxHealth  
+2560 begin X2Unit.UnitMana  
+2560 end X2Unit.UnitMana  
+2560 begin X2Unit.UnitMaxMana  
+2560 end X2Unit.UnitMaxMana  
+2560 begin X2Unit.UnitName  
+2560 end X2Unit.UnitName  
+2560 begin X2Unit.GetUnitId  
+2560 end X2Unit.GetUnitId  
+2560 begin X2Unit.UnitHealth  
+2560 end X2Unit.UnitHealth  
+2560 begin X2Unit.UnitMaxHealth  
+2560 end X2Unit.UnitMaxHealth  
+2560 begin X2Unit.UnitName  
+2560 end X2Unit.UnitName  
+2560 begin X2Player.PlayerInCombat  
+2560 end X2Player.PlayerInCombat  
+2560 begin X2Bag.GetBagItemInfo 1 76
+2560 end X2Bag.GetBagItemInfo 1 76
+2560 begin X2Equipment.GetEquippedItemType 10 
+2560 end X2Equipment.GetEquippedItemType 10 
+2584 begin X2Unit.UnitName  
+2584 end X2Unit.UnitName  
+2584 begin X2Player.PlayerInCombat  
+2584 end X2Player.PlayerInCombat  
+2584 begin X2Bag.GetBagItemInfo 1 77
+2584 end X2Bag.GetBagItemInfo 1 77
+2584 begin X2Equipment.GetEquippedItemTooltipInfo 10 
+2584 end X2Equipment.GetEquippedItemTooltipInfo 10 
+2608 begin X2Unit.UnitName  
+2608 end X2Unit.UnitName  
+2608 begin X2Player.PlayerInCombat  
+2608 end X2Player.PlayerInCombat  
+2608 begin X2Bag.GetBagItemInfo 1 78
+2608 end X2Bag.GetBagItemInfo 1 78
+2608 begin X2Equipment.GetEquippedItemType 11 
+2608 end X2Equipment.GetEquippedItemType 11 
+2632 begin X2Unit.UnitName  
+2632 end X2Unit.UnitName  
+2632 begin X2Player.PlayerInCombat  
+2632 end X2Player.PlayerInCombat  
+2632 begin X2Bag.GetBagItemInfo 1 79
+2632 end X2Bag.GetBagItemInfo 1 79
+2632 begin X2Equipment.GetEquippedItemTooltipInfo 11 
+2632 end X2Equipment.GetEquippedItemTooltipInfo 11 
+2656 begin X2Unit.UnitName  
+2656 end X2Unit.UnitName  
+2656 begin X2Player.PlayerInCombat  
+2656 end X2Player.PlayerInCombat  
+2656 begin X2Bag.GetBagItemInfo 1 80
+2656 end X2Bag.GetBagItemInfo 1 80
+2656 begin X2Equipment.GetEquippedItemType 12 
+2656 end X2Equipment.GetEquippedItemType 12 
+2679 begin X2Unit.UnitName  
+2679 end X2Unit.UnitName  
+2679 begin X2Player.PlayerInCombat  
+2679 end X2Player.PlayerInCombat  
+2679 begin X2Bag.GetBagItemInfo 1 81
+2679 end X2Bag.GetBagItemInfo 1 81
+2679 begin X2Equipment.GetEquippedItemTooltipInfo 12 
+2679 end X2Equipment.GetEquippedItemTooltipInfo 12 
+2703 begin X2Unit.UnitName  
+2703 end X2Unit.UnitName  
+2703 begin X2Player.PlayerInCombat  
+2703 end X2Player.PlayerInCombat  
+2703 begin X2Bag.GetBagItemInfo 1 82
+2703 end X2Bag.GetBagItemInfo 1 82
+2703 begin X2Equipment.GetEquippedItemType 13 
+2703 end X2Equipment.GetEquippedItemType 13 
+2726 begin X2Unit.UnitName  
+2726 end X2Unit.UnitName  
+2726 begin X2Player.PlayerInCombat  
+2726 end X2Player.PlayerInCombat  
+2726 begin X2Bag.GetBagItemInfo 1 83
+2726 end X2Bag.GetBagItemInfo 1 83
+2726 begin X2Equipment.GetEquippedItemTooltipInfo 13 
+2726 end X2Equipment.GetEquippedItemTooltipInfo 13 
+2750 begin X2Unit.UnitName  
+2750 end X2Unit.UnitName  
+2750 begin X2Player.PlayerInCombat  
+2750 end X2Player.PlayerInCombat  
+2750 begin X2Bag.GetBagItemInfo 1 84
+2750 end X2Bag.GetBagItemInfo 1 84
+2750 begin X2Equipment.GetEquippedItemType 14 
+2750 end X2Equipment.GetEquippedItemType 14 
+2774 begin X2Unit.UnitName  
+2774 end X2Unit.UnitName  
+2774 begin X2Player.PlayerInCombat  
+2774 end X2Player.PlayerInCombat  
+2774 begin X2Bag.GetBagItemInfo 1 85
+2774 end X2Bag.GetBagItemInfo 1 85
+2774 begin X2Equipment.GetEquippedItemTooltipInfo 14 
+2774 end X2Equipment.GetEquippedItemTooltipInfo 14 
+2797 begin X2Unit.UnitName  
+2797 end X2Unit.UnitName  
+2797 begin X2Player.PlayerInCombat  
+2797 end X2Player.PlayerInCombat  
+2797 begin X2Bag.GetBagItemInfo 1 86
+2797 end X2Bag.GetBagItemInfo 1 86
+2797 begin X2Equipment.GetEquippedItemType 15 
+2797 end X2Equipment.GetEquippedItemType 15 
+2821 begin X2Unit.UnitName  
+2821 end X2Unit.UnitName  
+2821 begin X2Player.PlayerInCombat  
+2821 end X2Player.PlayerInCombat  
+2821 begin X2Bag.GetBagItemInfo 1 87
+2821 end X2Bag.GetBagItemInfo 1 87
+2821 begin X2Equipment.GetEquippedItemTooltipInfo 15 
+2821 end X2Equipment.GetEquippedItemTooltipInfo 15 
+2845 begin X2Unit.UnitName  
+2845 end X2Unit.UnitName  
+2845 begin X2Player.PlayerInCombat  
+2845 end X2Player.PlayerInCombat  
+2845 begin X2Bag.GetBagItemInfo 1 88
+2845 end X2Bag.GetBagItemInfo 1 88
+2845 begin X2Equipment.GetEquippedItemType 16 
+2845 end X2Equipment.GetEquippedItemType 16 
+2868 begin X2Unit.UnitName  
+2868 end X2Unit.UnitName  
+2868 begin X2Player.PlayerInCombat  
+2868 end X2Player.PlayerInCombat  
+2868 begin X2Bag.GetBagItemInfo 1 89
+2868 end X2Bag.GetBagItemInfo 1 89
+2868 begin X2Equipment.GetEquippedItemTooltipInfo 16 
+2868 end X2Equipment.GetEquippedItemTooltipInfo 16 
+2891 begin X2Unit.UnitName  
+2891 end X2Unit.UnitName  
+2891 begin X2Player.PlayerInCombat  
+2891 end X2Player.PlayerInCombat  
+2891 begin X2Bag.GetBagItemInfo 1 90
+2891 end X2Bag.GetBagItemInfo 1 90
+2891 begin X2Equipment.GetEquippedItemType 17 
+2891 end X2Equipment.GetEquippedItemType 17 
+2915 begin X2Unit.UnitName  
+2915 end X2Unit.UnitName  
+2915 begin X2Player.PlayerInCombat  
+2915 end X2Player.PlayerInCombat  
+2915 begin X2Bag.GetBagItemInfo 1 91
+2915 end X2Bag.GetBagItemInfo 1 91
+2915 begin X2Equipment.GetEquippedItemTooltipInfo 17 
+2915 end X2Equipment.GetEquippedItemTooltipInfo 17 
+2938 begin X2Unit.UnitName  
+2938 end X2Unit.UnitName  
+2938 begin X2Player.PlayerInCombat  
+2938 end X2Player.PlayerInCombat  
+2938 begin X2Bag.GetBagItemInfo 1 92
+2938 end X2Bag.GetBagItemInfo 1 92
+2938 begin X2Equipment.GetEquippedItemType 18 
+2938 end X2Equipment.GetEquippedItemType 18 
+2961 begin X2Unit.UnitName  
+2961 end X2Unit.UnitName  
+2961 begin X2Player.PlayerInCombat  
+2961 end X2Player.PlayerInCombat  
+2961 begin X2Bag.GetBagItemInfo 1 93
+2961 end X2Bag.GetBagItemInfo 1 93
+2961 begin X2Equipment.GetEquippedItemTooltipInfo 18 
+2961 end X2Equipment.GetEquippedItemTooltipInfo 18 
+2985 begin X2Unit.UnitName  
+2985 end X2Unit.UnitName  
+2985 begin X2Player.PlayerInCombat  
+2985 end X2Player.PlayerInCombat  
+2985 begin X2Bag.GetBagItemInfo 1 94
+2985 end X2Bag.GetBagItemInfo 1 94
+2985 begin X2Equipment.GetEquippedItemType 19 
+2985 end X2Equipment.GetEquippedItemType 19 
+3008 begin X2Unit.UnitName  
+3008 end X2Unit.UnitName  
+3008 begin X2Player.PlayerInCombat  
+3008 end X2Player.PlayerInCombat  
+3008 begin X2Bag.GetBagItemInfo 1 95
+3008 end X2Bag.GetBagItemInfo 1 95
+3008 begin X2Equipment.GetEquippedItemTooltipInfo 19 
+3008 end X2Equipment.GetEquippedItemTooltipInfo 19 
+3032 begin X2Unit.UnitName  
+3032 end X2Unit.UnitName  
+3032 begin X2Player.PlayerInCombat  
+3032 end X2Player.PlayerInCombat  
+3032 begin X2Bag.GetBagItemInfo 1 96
+3032 end X2Bag.GetBagItemInfo 1 96
+3032 begin X2Equipment.GetEquippedItemType 28 
+3032 end X2Equipment.GetEquippedItemType 28 
+3055 begin X2Unit.UnitName  
+3055 end X2Unit.UnitName  
+3055 begin X2Player.PlayerInCombat  
+3055 end X2Player.PlayerInCombat  
+3055 begin X2Bag.GetBagItemInfo 1 97
+3055 end X2Bag.GetBagItemInfo 1 97
+3055 begin X2Equipment.GetEquippedItemTooltipInfo 28 
+3055 end X2Equipment.GetEquippedItemTooltipInfo 28 
+3079 begin X2Unit.UnitName  
+3079 end X2Unit.UnitName  
+3079 begin X2Player.PlayerInCombat  
+3079 end X2Player.PlayerInCombat  
+3079 begin X2Unit.UnitHealth  
+3079 end X2Unit.UnitHealth  
+3079 begin X2Unit.UnitMaxHealth  
+3079 end X2Unit.UnitMaxHealth  
+3079 begin X2Unit.UnitMana  
+3079 end X2Unit.UnitMana  
+3079 begin X2Unit.UnitMaxMana  
+3079 end X2Unit.UnitMaxMana  
+3079 begin X2Unit.UnitName  
+3079 end X2Unit.UnitName  
+3079 begin X2Unit.GetUnitId  
+3079 end X2Unit.GetUnitId  
+3079 begin X2Unit.UnitHealth  
+3079 end X2Unit.UnitHealth  
+3079 begin X2Unit.UnitMaxHealth  
+3079 end X2Unit.UnitMaxHealth  
+3079 begin X2Unit.UnitName  
+3079 end X2Unit.UnitName  
+3079 begin X2Player.PlayerInCombat  
+3079 end X2Player.PlayerInCombat  
+3079 begin X2Bag.GetBagItemInfo 1 98
+3079 end X2Bag.GetBagItemInfo 1 98
+3079 begin X2Unit.UnitGearScore  
+3079 end X2Unit.UnitGearScore  
+3103 begin X2Unit.UnitName  
+3103 end X2Unit.UnitName  
+3103 begin X2Player.PlayerInCombat  
+3103 end X2Player.PlayerInCombat  
+3103 begin X2Bag.GetBagItemInfo 1 99
+3103 end X2Bag.GetBagItemInfo 1 99
+3127 begin X2Unit.UnitName  
+3127 end X2Unit.UnitName  
+3127 begin X2Player.PlayerInCombat  
+3127 end X2Player.PlayerInCombat  
+3127 begin X2Bag.GetBagItemInfo 1 100
+3127 end X2Bag.GetBagItemInfo 1 100
+3150 begin X2Unit.UnitName  
+3150 end X2Unit.UnitName  
+3150 begin X2Player.PlayerInCombat  
+3150 end X2Player.PlayerInCombat  
+3150 begin X2Bag.CountItems  
+3150 end X2Bag.CountItems  
+3174 begin X2Unit.UnitName  
+3174 end X2Unit.UnitName  
+3174 begin X2Player.PlayerInCombat  
+3174 end X2Player.PlayerInCombat  
+3197 begin X2Unit.UnitName  
+3197 end X2Unit.UnitName  
+3197 begin X2Player.PlayerInCombat  
+3197 end X2Player.PlayerInCombat  
+3221 begin X2Unit.UnitName  
+3221 end X2Unit.UnitName  
+3221 begin X2Player.PlayerInCombat  
+3221 end X2Player.PlayerInCombat  
+3244 begin X2Unit.UnitName  
+3244 end X2Unit.UnitName  
+3244 begin X2Player.PlayerInCombat  
+3244 end X2Player.PlayerInCombat  
+3267 begin X2Unit.UnitName  
+3267 end X2Unit.UnitName  
+3267 begin X2Player.PlayerInCombat  
+3267 end X2Player.PlayerInCombat  
+3290 begin X2Unit.UnitName  
+3290 end X2Unit.UnitName  
+3290 begin X2Player.PlayerInCombat  
+3290 end X2Player.PlayerInCombat  
+3312 begin X2Unit.UnitName  
+3312 end X2Unit.UnitName  
+3312 begin X2Player.PlayerInCombat  
+3312 end X2Player.PlayerInCombat  
+3335 begin X2Unit.UnitName  
+3335 end X2Unit.UnitName  
+3335 begin X2Player.PlayerInCombat  
+3335 end X2Player.PlayerInCombat  
+3357 begin X2Unit.UnitName  
+3357 end X2Unit.UnitName  
+3357 begin X2Player.PlayerInCombat  
+3357 end X2Player.PlayerInCombat  
+3357 begin X2Unit.UnitBuffCount  

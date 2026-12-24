@@ -1,0 +1,669 @@
+--- a/ArcheRageCombatAnalyst/CombatAnalyst.lua
++++ b/ArcheRageCombatAnalyst/CombatAnalyst.lua
+@@ -4,6 +4,8 @@
+ local KEY = 'combat_analyst_recovery_v2'
+ local IDLE_MS, SAMPLE_MS, FLUSH_MS = 10000, 250, 2000
+ local MAX_QUEUE, MAX_FIGHT_EVENTS = 3000, 30000
++local MAX_REPORT_BYTES=4000000
++local history={first=1,last=0,bytes=0,trimmed=0,rows={}}
+ local clock, lastSample, lastFlush, serial = 0, 0, 0, 0
+ local active, previous, frame, status, lastError
+ local armed, subscribed = true, false
+@@ -14,13 +16,15 @@
+     'UnitHeirLevel','UnitClass','UnitRace','UnitGender','UnitExp','UnitMaxExp','UnitAbilityInfo','UnitHeirSkillInfo'}
+ local allowed={
+     X2Unit='UnitName UnitHealth UnitMaxHealth UnitMana UnitMaxMana UnitGearScore GetUnitId UnitLevel UnitHealthInfo UnitManaInfo UnitInfo UnitModifierInfo GetTargetAbilityTemplates GetCurrentZoneGroup UnitBuff UnitBuffCount UnitBuffTooltip UnitDeBuff UnitDeBuffCount UnitDeBuffTooltip UnitRemovableDebuffCount UnitRemovableDebuff UnitRemovableDebuffTooltip',
+-    X2Player='PlayerInCombat',
++    X2Player='PlayerInCombat GetGlobalLaborPower GetMaxLaborPower IsUsingLocalLaborPower GetLocalLaborPower GetMaxLocalLaborPower',
+     X2Ability='GetActiveAbility GetAllMyActabilityInfos GetAbilityActiveSkills GetSynergySkills IsActiveAbility',
+     X2Equipment='GetEquippedItemType GetEquippedItemTooltipInfo',
+     X2Skill='Info GetCooldown GetSkillTooltip',
+     X2Item='GetItemInfoByType',
+     X2Hotkey='GetOptionBinding GetOptionBindingButton',
+     X2Bag='Capacity CountItems GetBagItemInfo ItemStack',
++    X2Time='GetGameTime GetServerTime',
++    X2Util='GetMyMoneyString',
+     X2Quest='GetActiveQuestListCount GetActiveQuestType GetQuestCategoryNameByQuestType IsCompleted IsTodayQuest GetQuestContextMainTitle GetQuestContextRewardItemAllCount GetQuestContextRewardItemName GetQuestContextRewardItemCount',
+ }
+ allowed.X2Unit=allowed.X2Unit..' '..table.concat(unitUnavailable,' ')
+@@ -88,6 +92,15 @@
+     return '{' .. table.concat(parts, ',') .. '}'
+ end
+ local session = safe(function() return os.date('%Y%m%d-%H%M%S') end) or 'time-unavailable'
++local hexBytes={}
++for i=0,255 do hexBytes[string.char(i)]=string.format('%02X',i) end
++local function toHex(data)
++    return (data:gsub('.',hexBytes))
++end
++local function savePackets(key,packets)
++    local ok,result=pcall(function() return ADDON:SaveData(key,{packets=packets}) end)
++    return ok and result~=false
++end
+ local function put(r)
+     serial = serial + 1
+     r.seq, r.session, r.ms, r.schema = serial, session, math.floor(clock), 2
+@@ -98,6 +111,15 @@
+         line=json({kind='oversize',seq=serial,session=session,ms=math.floor(clock),schema=2,original=r.kind,slot=r.slot,bytes=#line})
+     end
+     queue[#queue+1] = line
++    history.last=history.last+1
++    history.rows[history.last]=line
++    history.bytes=history.bytes+#line+1
++    while history.last-history.first+1>MAX_QUEUE or history.bytes>MAX_REPORT_BYTES-2048 do
++        history.bytes=history.bytes-#history.rows[history.first]-1
++        history.rows[history.first]=nil
++        history.first=history.first+1
++        history.trimmed=history.trimmed+1
++    end
+     return serial
+ end
+ local function flush()
+@@ -118,8 +140,7 @@
+     local function send()
+         if #packets==0 then return true end
+         local key=KEY..'_'..(recoveryIndex%64)
+-        local success,result=pcall(function() return ADDON:SaveData(key,{packets=packets}) end)
+-        if not success or result==false then return false end
++        if not savePackets(key,packets) then return false end
+         recoveryIndex=recoveryIndex+1; packets={}; size=0
+         return true
+     end
+@@ -128,7 +149,7 @@
+             if not send() then failed=true; break end
+             sent=i-1
+         end
+-        packets[#packets+1]='ACA02_'..line:gsub('.',function(c) return string.format('%02X',string.byte(c)) end)..'_END02'
++        packets[#packets+1]='ACA02_'..toHex(line)..'_END02'
+         size=size+#line
+     end
+     if not failed then
+@@ -138,6 +159,36 @@
+     for i=sent+1,#queue do rest[#rest+1]=queue[i] end
+     queue=rest
+     return false
++end
++local reportJob,reportCount=nil,0
++local function startReport()
++    if reportJob then return 'busy' end
++    reportCount=reportCount+1
++    local id=session..string.format('-%012.0f-%010d',math.floor(clock),reportCount)
++    local head={kind='report',report_id=id,rows=history.last-history.first+1,trimmed=history.trimmed,loss=lost,
++        schema=2,version=VERSION,session=session,ms=math.floor(clock),active_fight=active and active.id}
++    local lines={json(head)}
++    for i=history.first,history.last do lines[#lines+1]=history.rows[i] end
++    local data=table.concat(lines,'\n')..'\n'
++    reportJob={id=id,data=data,index=1,total=math.ceil(#data/2000),batch=1}
++    return 'queued'
++end
++local function stepReport()
++    if not reportJob then return end
++    local job=reportJob
++    local packets={}
++    for part=job.index,math.min(job.index+1,job.total) do
++        local hex=toHex(job.data:sub((part-1)*2000+1,part*2000))
++        packets[#packets+1]=table.concat({'ACR1',job.id,part,job.total,#job.data,hex,'END'},';')
++    end
++    if not savePackets('combat_analyst_report_v1_'..job.batch,packets) then
++        reportJob=nil
++        put({kind='report',report_id=job.id,status='transport_failed',part=job.index,parts=job.total})
++        return 'failed'
++    end
++    job.index,job.batch=job.index+#packets,job.batch+1
++    if job.index>job.total then reportJob=nil; return 'sent' end
++    return 'queued'
+ end
+ local function unit(method, who, extra)
+     local _,value=rawRead('X2Unit',method,who,extra)
+@@ -180,6 +231,61 @@
+     local good,data=pcall(compact,v,budget,0)
+     if not good then return 'format_error' end
+     return 'ok',data,budget.cut
++end
++local calibration={next=0,previous={}}
++local monthStart={0,31,59,90,120,151,181,212,243,273,304,334,365}
++local function calendarSeconds(value)
++    if type(value)~='table' then return end
++    local y,m,d=tonumber(value.year),tonumber(value.month),tonumber(value.day)
++    local hour,minute,second=tonumber(value.hour),tonumber(value.minute or value.min),tonumber(value.second or value.sec)
++    if not (y and y>=1 and y<=9999 and y%1==0 and m and m>=1 and m<=12 and m%1==0 and d and d>=1 and d%1==0 and
++        hour and hour>=0 and hour<=23 and hour%1==0 and minute and minute>=0 and minute<=59 and minute%1==0 and
++        second and second>=0 and second<60) then return end
++    local leap=y%4==0 and (y%100~=0 or y%400==0)
++    if d>monthStart[m+1]-monthStart[m]+((leap and m==2) and 1 or 0) then return end
++    local completed=y-1
++    local days=365*completed+math.floor(completed/4)-math.floor(completed/100)+math.floor(completed/400)
++    days=days+monthStart[m]+d-1+((leap and m>2) and 1 or 0)
++    return days*86400+hour*3600+minute*60+second
++end
++local function calibrateClock()
++    if clock<calibration.next then return end
++    calibration.next=clock+30000
++    for _,method in ipairs({'GetGameTime','GetServerTime'}) do
++        local status,value,second=rawRead('X2Time',method)
++        local prior=calibration.previous[method]
++        local row={kind='clock_calibration',method=method,status=status,
++            clock_kind=method=='GetServerTime' and 'server' or 'game'}
++        local sample={status=status,clock=clock}
++        if status=='ok' then
++            local ok,seconds=pcall(calendarSeconds,value)
++            if ok and seconds then
++                sample.seconds=seconds
++                row.resolution_ms=1000
++                row.status='baseline'
++                if prior and prior.seconds then
++                    row.interval_ms=math.floor(clock-prior.clock)
++                    row.reference_elapsed_ms=math.floor((seconds-prior.seconds)*1000+0.5)
++                    row.drift_ms=row.reference_elapsed_ms-row.interval_ms
++                    row.status=seconds<prior.seconds and 'clock_went_backwards' or 'ok'
++                end
++            elseif type(value)=='number' and value==value and math.abs(value)<math.huge then
++                row.status,sample.raw='unknown_unit',value
++                row.raw_value,row.second_return=value,scalar(second)
++                if prior and prior.raw then
++                    row.interval_ms=math.floor(clock-prior.clock)
++                    row.delta_raw=value-prior.raw
++                end
++            else
++                row.status='unrecognized_shape'
++                row.value_type=type(value)
++                if type(value)=='table' then row.observed_fields=safe(function() return compact(value,{left=16},0) end) end
++            end
++        end
++        if sample.seconds or sample.raw or not prior or prior.status~=row.status then put(row) end
++        sample.status=row.status
++        calibration.previous[method]=sample
++    end
+ end
+ local slots={}
+ local snapshotId, snapshotPlayer, nextScan=0,nil,1500
+@@ -1426,6 +1532,14 @@
+     put(row)
+ end
+ local nextFight,lastDeadPlayer = 0,nil
++local sessionStats={fights=0,events=0,damage_out=0,damage_in=0,heal_out=0,heal_received=0,
++    max_update_ms=0,updates_over_150ms=0,dropped=0,unparsed=0,outcomes={win=0,death=0,aborted=0,unknown=0}}
++local function writeSessionSummary(reason)
++    local row={kind='session_summary',reason=reason,version=VERSION,duration_ms=math.floor(clock),records=serial,
++        loss=lost,callbacks=callbacks,fights_started=nextFight,profile_snapshots=snapshotId}
++    for field,value in pairs(sessionStats) do row[field]=value end
++    put(row)
++end
+ local function start(player, why)
+     nextFight = nextFight+1
+     active={id=nextFight, player=player, begin=clock, last=clock, outgoing=0, incoming=0, given=0, healing=0, events=0, unparsed=0, dropped=0,
+@@ -1499,6 +1613,17 @@
+         a.loadoutChanged=true
+     end
+     addSeries(a,groupTtk,dps)
++    sessionStats.fights=sessionStats.fights+1
++    sessionStats.outcomes[outcome]=sessionStats.outcomes[outcome]+1
++    sessionStats.events=sessionStats.events+a.events
++    sessionStats.damage_out=sessionStats.damage_out+a.outgoing
++    sessionStats.damage_in=sessionStats.damage_in+a.incoming
++    sessionStats.heal_out=sessionStats.heal_out+a.given
++    sessionStats.heal_received=sessionStats.heal_received+a.healing
++    sessionStats.max_update_ms=math.max(sessionStats.max_update_ms,a.max_dt)
++    sessionStats.updates_over_150ms=sessionStats.updates_over_150ms+a.gaps
++    sessionStats.dropped=sessionStats.dropped+a.dropped
++    sessionStats.unparsed=sessionStats.unparsed+a.unparsed
+     put({kind='end',fight=a.id,reason=reason,first_to_last_ms=math.floor(ms),observed_ms=math.floor(clock-a.begin),
+         damage_out=a.outgoing,damage_in=a.incoming,heal_out=a.given,callbacks=callbacks,heal_received=a.healing,min_hp=a.min_hp,
+         min_hp_pct=a.low,min_hp_at_ms=a.low_ms,max_update_ms=a.max_dt,updates_over_150ms=a.gaps,
+@@ -1660,6 +1785,30 @@
+ -- documented/known getters with the 'player' unit. Output goes to the same JSONL.
+ local auditRuns = 0
+ local auditJob
++local auditedObjects={'X2Util','X2Action','X2Mate','X2Loot','X2Trial'}
++local function methodNames(object)
++    if object==nil then return {},'no_api' end
++    local names={}
++    local function collect(source)
++        if type(source)~='table' then return end
++        safe(function()
++            for name,value in pairs(source) do
++                if type(name)=='string' and type(value)=='function' and #name<=64 then names[#names+1]=name end
++            end
++        end)
++    end
++    collect(object)
++    if #names>0 then return names,'ok','pairs' end
++    local mt=safe(function() return getmetatable(object) end)
++    if mt~=nil and type(mt)~='table' then return names,'metatable_protected' end
++    local index=mt and rawget(mt,'__index')
++    if type(index)=='function' then return names,'index_function' end
++    if type(index)=='table' then
++        collect(index)
++        return names,#names>0 and 'ok' or 'empty','metatable_index'
++    end
++    return names,'empty'
++end
+ local function audit()
+     auditRuns = auditRuns + 1
+     local run = auditRuns
+@@ -1672,29 +1821,35 @@
+     end
+     put({kind='api_audit',stage='imports',run=run,ok_ids=imported})
+     -- Stage 2: list public method names of every X2* table (names only, no calls).
+-    local objects = {}
++    local objects,listed = {},{}
+     safe(function()
+         for k, v in pairs(_G) do
+-            if type(k) == 'string' and k:match('^X2%w+$') and type(v) == 'table' then objects[#objects+1] = k end
++            if type(k)=='string' and k:match('^X2%w+$') and (type(v)=='table' or type(v)=='userdata') then
++                objects[#objects+1]=k
++                listed[k]=true
++            end
+         end
+     end)
++    for _,name in ipairs(auditedObjects) do
++        if not listed[name] then objects[#objects+1]=name end
++    end
+     table.sort(objects)
+     put({kind='api_audit',stage='objects',run=run,names=objects})
+     for _, name in ipairs(objects) do
+         coroutine.yield()
+-        local methods = {}
+-        safe(function()
+-            for m, f in pairs(_G[name]) do
+-                if type(m) == 'string' and type(f) == 'function' and #m <= 64 then methods[#methods+1] = m end
+-            end
+-        end)
++        local methods,methodStatus,source=methodNames(_G[name])
+         table.sort(methods)
++        if #methods==0 then
++            put({kind='api_audit',stage='methods',run=run,object=name,part=1,total=0,methods={},
++                status=methodStatus,method_source=source})
++        end
+         -- Split long lists so every record stays under the line size limit.
+         local part, chunk = 1, {}
+         for i, m in ipairs(methods) do
+             chunk[#chunk+1] = m
+             if #chunk >= 60 or i == #methods then
+-                put({kind='api_audit',stage='methods',run=run,object=name,part=part,total=#methods,methods=chunk})
++                put({kind='api_audit',stage='methods',run=run,object=name,part=part,total=#methods,methods=chunk,
++                    status=methodStatus,method_source=source})
+                 part = part + 1; chunk = {}
+             end
+         end
+@@ -1705,6 +1860,7 @@
+         local st, v, cut = read(objName, method, ...)
+         put({kind='api_audit',stage='call',run=run,object=objName,method=method,
+             args={...},status=st,value=v,limited=cut})
++        return st,v
+     end
+     local unitCalls = {'UnitModifierInfo','UnitLevel','UnitHealthInfo','UnitManaInfo','UnitGearScore','UnitInfo',
+         'GetTargetAbilityTemplates','GetCurrentZoneGroup'}
+@@ -1717,9 +1873,29 @@
+         end
+     else put({kind='api_audit',stage='call',run=run,object='X2Unit',status='no_api'}) end
+     if X2Ability then
+-        try('X2Ability','GetActiveAbility')
++        local st,branches=try('X2Ability','GetActiveAbility')
+         for i = 1, 14 do try('X2Ability','IsActiveAbility',i) end
+         try('X2Ability','GetAllMyActabilityInfos')
++        if st=='ok' and type(branches)=='table' then
++            local types,ids,seen={}, {}, {}
++            for _,branch in pairs(branches) do
++                local branchType=type(branch)=='table' and branch.bool~=false and knownId(tonumber(branch.type))
++                if branchType then types[branchType]=true end
++            end
++            local ordered={}
++            for branch in pairs(types) do ordered[#ordered+1]=branch end
++            table.sort(ordered)
++            for _,branch in ipairs(ordered) do
++                local _,skills=try('X2Ability','GetAbilityActiveSkills',branch)
++                for _,entry in ipairs(indexedIds(skills)) do
++                    if not seen[entry.id] then ids[#ids+1]=entry.id; seen[entry.id]=true end
++                end
++            end
++            for _,id in ipairs(ids) do
++                try('X2Ability','GetSynergySkills',id,true)
++                try('X2Ability','GetSynergySkills',id,false)
++            end
++        end
+     end
+     if X2Player then try('X2Player','PlayerInCombat') end
+     -- Stage 4: item detail for gear slots (awakening, synthesis, engravings if the client exposes them).
+@@ -1731,6 +1907,26 @@
+         end
+     end
+     auditQuests(run)
++    local moneyStatus,money=try('X2Util','GetMyMoneyString')
++    local laborStatus,labor=try('X2Player','GetGlobalLaborPower')
++    local maxStatus,maxLabor=try('X2Player','GetMaxLaborPower')
++    local localStatus,localUsed=try('X2Player','IsUsingLocalLaborPower')
++    local localLabor,localMax
++    if localUsed==true then
++        local _,amount=try('X2Player','GetLocalLaborPower')
++        local _,maximum=try('X2Player','GetMaxLocalLaborPower')
++        localLabor,localMax=bagCount(amount,2147483647),bagCount(maximum,2147483647)
++    end
++    labor,maxLabor=bagCount(labor,2147483647),bagCount(maxLabor,2147483647)
++    local copper
++    if type(money)=='number' or (type(money)=='string' and money:match('^%d+$')) then
++        copper=bagCount(money,9007199254740991)
++    end
++    put({kind='wallet',run=run,money_copper=copper,money_status=copper and 'ok' or
++        (moneyStatus=='ok' and 'unrecognized_shape' or moneyStatus),
++        labor=labor and labor+(localLabor or 0),max_labor=maxLabor and maxLabor+(localMax or 0),
++        labor_status=laborStatus,max_labor_status=maxStatus,local_status=localStatus,using_local=scalar(localUsed),
++        manual_gold=manual.gold,manual_labor=manual.labor})
+     put({kind='api_audit',stage='done',run=run,loss=lost})
+     flush()
+ end
+@@ -1748,6 +1944,10 @@
+ local function tick(dt)
+     if type(dt)~='number' or dt~=dt or dt<0 or dt>=math.huge then return end
+     clock=clock+dt
++    if reportJob then
++        local export=stepReport()
++        if status and export~='queued' then status:SetText(export=='sent' and 'Боевой отчёт передан' or 'Сбой передачи отчёта') end
++    end
+     if active then
+         active.max_dt=math.max(active.max_dt,dt)
+         if dt>150 then
+@@ -1775,6 +1975,7 @@
+             requestedProfile=nil
+         end
+         previous=s
++        if armed and not active and s.in_combat~=true then calibrateClock() end
+         if status then safe(function()
+             local msg=not armed and 'Пауза' or (active and ('Бой: '..active.events..' событий') or ('Снимков '..snapshotId..' | Боев '..nextFight))
+             if not s.player then msg='Нет данных персонажа' end
+@@ -1815,7 +2016,7 @@
+         local ok,result=pcall(function() return ADDON:ImportAPI(id) end)
+         diagnostics['import_'..id]=ok and result~=false
+     end
+-    for _,name in ipairs({'ABILITY','SKILL','ITEM','HOTKEY','EQUIPMENT','QUEST'}) do
++    for _,name in ipairs({'ABILITY','SKILL','ITEM','HOTKEY','EQUIPMENT','QUEST','TIME','UTIL'}) do
+         local kind=API_TYPE and API_TYPE[name]
+         local id=type(kind)=='table' and kind.id or type(kind)=='number' and kind
+         if id then diagnostics['import_'..name]=pcall(function() ADDON:ImportAPI(id) end) end
+@@ -1890,6 +2091,7 @@
+         finish('leaving_world')
+         seriesSummary('leaving_world')
+         stopBag('session_ended')
++        writeSessionSummary('leaving_world')
+         flush()
+     end) end)
+     diagnostics.leaving_world=lok and lres~=false
+@@ -1943,6 +2145,7 @@
+             requestedProfile=true
+             requestBag('manual')
+             put({kind='checkpoint',callbacks=callbacks,snapshot=snapshotId,loss=lost,version=VERSION})
++            writeSessionSummary('manual_save')
+             flush()
+             if status then status:SetText(lastError and (#queue>0 and 'Сбой записи' or 'Резерв') or 'Запись завершена') end end)
+         button('ACA_Series','Итоги серии',174,function()
+@@ -1962,6 +2165,13 @@
+                 status:SetText('Аудит запланирован')
+             end
+         end,90,150)
++        button('ACA_Report','Боевой отчёт',174,function()
++            local export=startReport()
++            if export=='queued' then export=stepReport() end
++            local msg=export=='sent' and 'Боевой отчёт передан' or
++                (export=='failed' and 'Сбой передачи отчёта' or 'Передача боевого отчёта')
++            status:SetText(msg)
++        end,124,150)
+         local manualOK=pcall(function()
+             local editor=frame:CreateChildWidget('editboxmultiline','ACA_ManualFields',0,true)
+             editor:SetExtent(324,192); editor:AddAnchor('TOPLEFT',frame,8,156)
+@@ -1996,8 +2206,8 @@
+                 editor:Show(open)
+                 apply:Show(open)
+             end,124,150)
+-            frame:SetExtent(340,156)
+         end)
++        frame:SetExtent(340,156)
+         if not manualOK then
+             put({kind='manual',source='settings_file',status='ui_unavailable',settings_file=manualFile})
+         end
+--- a/README_CombatAnalyst.txt
++++ b/README_CombatAnalyst.txt
+@@ -1,14 +1,15 @@
+ ArcheRage Combat Analyst 0.3.4
+-Контрольная точка блоков A–D
++Блоки A–E
+ 
+ УСТАНОВКА
+ Закрой клиент и помести CombatAnalyst.lua и toc.g в Documents\ArcheRage\Addon\ArcheRageCombatAnalyst. Запусти игру и включи аддон. Для отката восстанови CombatAnalyst.lua из CombatAnalyst.lua.0.3.3.bak. Копия содержит исходный промежуточный Lua, который уже был помечен как 0.3.4.
+ 
+ КНОПКИ
+ - «Пауза» завершает текущий бой в журнале и приостанавливает сбор. Повторное нажатие возобновляет сбор.
+-- «Сохранить» завершает текущий бой в журнале, записывает checkpoint и запрашивает снимок вне боя. Снимок и справочные данные собираются по кадрам. Дождись появления profile_end и следующих за ним справочных записей в JSONL.
++- «Сохранить» завершает текущий бой в журнале, записывает checkpoint и session_summary, запрашивает снимок вне боя. Снимок и справочные данные собираются по кадрам. Дождись появления profile_end и следующих за ним справочных записей в JSONL.
+ - «Аудит API (вне боя)» запускает диагностический сбор по кадрам. Запись api_audit со stage=done отмечает завершение. Методы, найденные при перечислении, используются только по явному списку разрешённых чтений.
+ - «Итоги серии» записывает series_summary по завершённым боям. Текущий бой продолжается.
++- «Боевой отчёт» передаёт снимок журнала запущенному Economist Report Bridge. Текущий бой продолжается. Bridge обновляет «AA Addon Reports\Combat Report.jsonl» на рабочем столе после получения всех пакетов. Снимок содержит до 3000 последних строк текущей загрузки аддона и занимает до 4 МБ. Поля trimmed и loss показывают вытеснение ранних строк и потери при записи.
+ - «Ручные поля» открывает редактор. Введи значения после знака = и нажми «Применить». Пустое значение очищает поле. Значения хранятся строками в ArcheRage_CombatAnalyst.settings. При запрете записи в файл они сохраняются до выгрузки аддона, с storage=session в журнале.
+ 
+ РУЧНЫЕ ПОЛЯ И ПРИВЯЗКИ
+@@ -49,6 +50,10 @@
+ - awakening_attempt содержит сырой результат, режим, GS до и после, наблюдаемые изменения свитков и номер попытки при известном предмете. Нумерация ведётся по персонажу, слоту и item_type. interpreted=false означает, что исход из аргументов события ещё не подтверждён. Для нескольких попыток в одном снимке scroll_status=coalesced, а общая разница остатков доступна в material_log. Большие списки разниц пишутся в awakening_scroll_delta по result_index.
+ - synthesis_progress сравнивает percent, minExp и minSectionExp одного типа предмета в том же слоте. gs_by_slot содержит наблюдаемый вклад слота в GS, grade, isMaxEvolvingGrade и replace_attempts. Изменения сырых полей опыта не трактуются как отдельно подтверждённые затраты.
+ - Аудит пишет quest и quest_reward для обычных наград. Для выбираемых наград смотри изменения сумки в material_log.
++- clock_calibration сравнивает интервал OnUpdate с календарным ответом X2Time.GetGameTime или GetServerTime примерно раз в 30 секунд вне боя. drift_ms — интервал по источнику минус интервал OnUpdate. Если клиент возвращает число без подтверждённых единиц, доступны delta_raw и status=unknown_unit. Калибровка диагностическая и не корректирует боевые таймстемпы.
++- session_summary при ручном сохранении и выходе из мира содержит счётчики боёв, исходов и событий, суммы урона и лечения, потери и статистику задержек по кадрам. После завершения боя журнал сохраняется автоматически. Если запись файла недоступна, резервные пакеты сохраняются в собственных ключах аддона.
++- api_audit может перечислить имена из табличного __index, если пары объекта не содержат методов. Поле method_source показывает источник списка. Функциональный __index отмечается статусом index_function.
++- wallet содержит доступные чтения золота и ОР со статусами методов. Значения из ручных полей доступны отдельно в manual_gold и manual_labor.
+ 
+ ПРОВЕРКА В КЛИЕНТЕ
+ Вне боя нажми «Сохранить». Проверь ArcheRage_CombatAnalyst.jsonl на записи gear, evolving, socket_item, skill_catalog, synergy_map и skill_state. Повтори сохранение с прежним комплектом и каталогом. Проверь, что новые строки gear и skill_catalog появляются при изменении соответствующих данных. Введи ОР, примени настройку и проверь manual. Задай известное внутреннее имя привязки и проверь hotkey_binding.
+@@ -59,5 +64,7 @@
+ 
+ Для проверки материалов сохрани исходный снимок вне боя, задай material_source и получи или потрать отслеживаемый предмет. Сверь material_log с остатком по его item_type. После пробуждения проверь awakening_attempt и сравни его с материалами до и после. После синтеза дождись профильного снимка или нажми «Сохранить» и проверь synthesis_progress и gs_by_slot.
+ 
++Дождись двух замеров времени вне боя и проверь clock_calibration. Заверши бой без нажатия «Сохранить» и проверь, что его end записан. Затем нажми «Боевой отчёт» и проверь обновление файла на рабочем столе при запущенном Bridge.
++
+ СТАТУС СОВМЕСТИМОСТИ
+-Восстановлены входящие сводки, записи материалов, обычных наград и обработчики окна пробуждения. Кнопка «Боевой отчёт» для Report Bridge и wallet ещё отсутствуют. Четыре исходных теста пока падают. Синтаксис Lua 5.1 и тесты блоков A–D прошли локально, в том числе воспроизведение экипировки, боёв, остатков материалов и обычных наград из клиентского JSONL 0.3.3. Блок E и измерение задержек в клиенте остаются впереди.
++Локально проверены синтаксис Lua 5.1 и все 22 теста, включая исходные регрессии с покадровым ожиданием, воспроизведение JSONL клиента 0.3.3 и восстановление экспорта. Пакеты 0.3.4 приняты установленным парсером Bridge в тестовом каталоге. В игре ещё нужно проверить доставку событий, ответы API, сохранение в клиентское хранилище и задержки по кадрам. Избыточное лечение и сырые результаты пробуждения требуют подтверждения формата аргументов.
+--- a/ArcheRage_Addon_Changes.txt
++++ b/ArcheRage_Addon_Changes.txt
+@@ -1,3 +1,11 @@
++ArcheRage Combat Analyst 0.3.4 — блок E
++
++- Добавлены clock_calibration и session_summary. Проверена автоматическая запись завершённого боя и повтор резервной записи после отказа.
++- Аудит перечисляет методы из табличного __index без вызова найденных функций. profile.unavailable по-прежнему содержит только проверенные no_method. Восстановлены диагностические вызовы веток и синергий, wallet и кнопка «Боевой отчёт».
++- Экспорт ACR1 сохраняет снимок журнала по частям. Установленный парсер Report Bridge локально восстановил тестовый JSONL 0.3.4. Настоящие клиентские файлы при проверке не менялись.
++- Lua 5.1 и все 22 теста прошли локально. Исходные тесты используют покадровое продвижение времени и ожидают версию 0.3.4. Проверки боевых данных и структуры отчёта сохранены. toc.g прежний.
++- В клиенте остаётся проверить точность времени, доступность данных и событий, доставку пакетов через клиентское хранилище и время выполнения по кадрам.
++
+ ArcheRage Combat Analyst 0.3.4 — блок D
+ 
+ - Восстановлены materials, material_item, quest и quest_reward с прежними полями. Добавлены отдельные остатки по item_type, material_log с пользовательской меткой и аудит обычных наград. Для выбираемых наград используется журнал сумки.
+--- a/test_combat_analyst.py
++++ b/test_combat_analyst.py
+@@ -75,6 +75,13 @@
+             GetQuestContextRewardItemName=function(_,id,i) assert(id==17777 and i==1); return 'Свиток' end,
+             GetQuestContextRewardItemCount=function() return 3 end}
+         function tick(dt) local w=widgets.ArcheRageCombatAnalystWindow; w:OnUpdate(dt) end
++        function advance(ms)
++            while ms>0 do
++                local frame=math.min(16,ms)
++                tick(frame)
++                ms=ms-frame
++            end
++        end
+         function click(id) widgets[id]:OnClick() end
+         ''')
+         self.lua.execute(ADDON.read_text(encoding='utf-8-sig'))
+@@ -87,20 +94,23 @@
+ 
+     def test_awakening_profile_and_incoming(self):
+         rows = self.run_lua('''
+-            tick(2000)
++            advance(4000)
+             click('ACA_Save')
++            advance(2000)
+             events.ENTER_ENCHANT_ITEM_MODE('awaken')
+             gear[16],gear[17]=nil,nil
+             events.UNIT_EQUIPMENT_CHANGED()
+-            tick(8000)
++            advance(8000)
+         ''')
+         self.assertEqual([r['reason'] for r in rows if r['kind']=='profile'], ['automatic','manual'])
+         self.assertEqual(len([r for r in rows if r['kind']=='gear']), 19)
+         rows = self.run_lua('''
+             click('ACA_Save')
++            advance(2000)
+             gear[16],gear[17]=1001,1002
+             events.UNIT_EQUIPMENT_CHANGED()
+             events.LEAVE_ENCHANT_ITEM_MODE()
++            advance(6500)
+             events.COMBAT_MSG(1,'SPELL_DAMAGE','Boss','Player',42,'Жертва',0,120)
+             tick(600)
+             events.COMBAT_MSG(1,'SPELL_DAMAGE','Boss','Player',43,'Всплеск',0,900)
+@@ -115,7 +125,7 @@
+         self.assertNotIn('UnitModifierInfo', profiles[3]['unavailable'])
+         start = next(r for r in rows if r['kind']=='start')
+         self.assertEqual((start['snapshot'], start['gs'], start['hp'], start['max_hp'], start['version']),
+-                         (profiles[3]['snapshot'], 6170, 27000, 31000, '0.3.3'))
++                         (profiles[3]['snapshot'], 6170, 27000, 31000, '0.3.4'))
+         end = next(r for r in rows if r['kind']=='end')
+         self.assertEqual(end['damage_in'], 1070)
+         self.assertEqual(end['damage_in_by_source']['1']['ability'], 'Всплеск')
+@@ -125,17 +135,19 @@
+     def test_tooltip_hash_and_incomplete_fallback(self):
+         rows = self.run_lua('''
+             noTip=true
+-            tick(2000)
++            advance(4000)
+             gear[16]=nil
+             events.UNIT_EQUIPMENT_CHANGED()
+-            tick(5500)
+-        ''')
+-        self.assertEqual(len([r for r in rows if r['kind']=='gear']), 19)
+-        last = [r for r in rows if r['kind']=='profile'][-1]
++            advance(5500)
++        ''')
++        initial, last = [r for r in rows if r['kind']=='profile']
++        self.assertEqual(len([r for r in rows if r['kind']=='gear' and r['snapshot']==initial['snapshot']]), 19)
++        changed_gear = [r for r in rows if r['kind']=='gear' and r['snapshot']==last['snapshot']]
++        self.assertEqual([(r['slot'],r['equipped']) for r in changed_gear], [(16,False)])
+         self.assertEqual(last['reason'], 'profile_changed_incomplete')
+         self.assertFalse(last['gear_complete'])
+         self.assertFalse(last['gear']['16']['equipped'])
+-        rows = self.run_lua('noTip=false; click("ACA_Save"); click("ACA_Save")')
++        rows = self.run_lua('noTip=false; click("ACA_Save"); advance(2000); click("ACA_Save"); advance(2000)')
+         evolving = [r for r in rows if r['kind']=='evolving']
+         self.assertEqual(len(evolving), 2)
+         self.assertEqual(evolving[-1]['evolvingInfo']['successRate'], 35)
+@@ -146,10 +158,11 @@
+         rows = self.run_lua('''
+             inCombat=true; click('ACA_Audit'); inCombat=false; click('ACA_Audit')
+             events.SWITCH_ENCHANT_ITEM_MODE('awaken')
++            advance(8500)
+             scrolls=5
+             events.ITEM_ENCHANT_MAGICAL_RESULT()
+             events.BAG_UPDATE()
+-            tick(2000)
++            advance(2500)
+         ''')
+         audit = [r for r in rows if r['kind']=='api_audit']
+         self.assertEqual(audit[0]['stage'], 'skipped')
+@@ -913,5 +926,103 @@
+         self.assertIsNone(ledger['source'])
+ 
+ 
++class BlockE(unittest.TestCase):
++    setUp = CombatAnalyst.setUp
++    run_lua = CombatAnalyst.run_lua
++
++    def test_clock_calibration_midnight_and_unknown_units(self):
++        rows = self.run_lua('''
++            local game=100
++            local server={year=2026,month=12,day=31,hour=23,min=59,sec=59}
++            X2Time={GetGameTime=function() return game end, GetServerTime=function() return server end}
++            tick(500)
++            game,server=635,{year=2027,month=1,day=1,hour=0,minute=0,second=30}
++            tick(30000)
++            server={year=2027,month=1,day=1,hour=0,min=0,sec=20}
++            tick(30000)
++            server=nil
++            tick(30000)
++            tick(30000)
++        ''')
++        server = [r for r in rows if r.get('method')=='GetServerTime' and r['kind']=='clock_calibration']
++        self.assertEqual([r['status'] for r in server], ['baseline','ok','clock_went_backwards','nil'])
++        self.assertEqual((server[1]['interval_ms'],server[1]['reference_elapsed_ms'],server[1]['drift_ms']),
++                         (30000,31000,1000))
++        game = [r for r in rows if r.get('method')=='GetGameTime' and r['kind']=='clock_calibration']
++        self.assertEqual((game[1]['status'],game[1]['delta_raw']), ('unknown_unit',535))
++        self.assertNotIn('drift_ms', game[1])
++
++    def test_audit_metatable_lists_names_without_invoking_them(self):
++        rows = self.run_lua('''
++            X2Loot=setmetatable({}, {__index={GetObserved=function() forbidden=true end}})
++            X2Action=setmetatable({}, {__index=function() forbidden=true end})
++            X2Mate=setmetatable({}, {__metatable='hidden'})
++            X2Trial={}
++            click('ACA_Audit')
++            advance(8500)
++            assert(not forbidden)
++        ''')
++        methods = {r['object']:r for r in rows if r['kind']=='api_audit' and r.get('stage')=='methods'}
++        self.assertEqual(methods['X2Loot']['methods'], {'1':'GetObserved'})
++        self.assertEqual(methods['X2Loot']['method_source'], 'metatable_index')
++        self.assertEqual(methods['X2Action']['status'], 'index_function')
++        self.assertEqual(methods['X2Mate']['status'], 'metatable_protected')
++        self.assertEqual(methods['X2Trial']['status'], 'empty')
++        self.assertTrue(any(r.get('stage')=='done' for r in rows if r['kind']=='api_audit'))
++
++    def test_automatic_end_flush_retries_and_session_summaries(self):
++        self.run_lua('''
++            local writer,save=io.open,ADDON.SaveData
++            local reject=true
++            io.open=function(path,mode)
++                if path=='ArcheRage_CombatAnalyst.jsonl' then return nil,'fixture blocks file' end
++                return writer(path,mode)
++            end
++            ADDON.SaveData=function(self,key,data)
++                if reject then reject=false; return false end
++                return save(self,key,data)
++            end
++            events.COMBAT_MSG('me','SPELL_DAMAGE','Boss','Player',90,'Attack','PHYSICAL',180,nil,'HIT')
++            advance(11500)
++        ''')
++
++        def recovery_rows():
++            return [json.loads(bytes.fromhex(packet[6:-6])) for packet in self.saved
++                    if packet.startswith('ACA02_') and packet.endswith('_END02')]
++
++        ends = [r for r in recovery_rows() if r['kind']=='end']
++        self.assertEqual([(r['reason'],r['damage_in']) for r in ends], [('idle_10s',180)])
++        self.run_lua('click("ACA_Save"); events.LEAVING_WORLD_STARTED()')
++        summaries = [r for r in recovery_rows() if r['kind']=='session_summary']
++        self.assertEqual([r['reason'] for r in summaries], ['manual_save','leaving_world'])
++        self.assertTrue(all(r['fights']==1 and r['damage_in']==180 and r['outcomes']['unknown']==1 for r in summaries))
++
++    def test_report_caps_history_and_exports_frozen_snapshot(self):
++        self.run_lua('''
++            for i=1,3100 do
++                events.COMBAT_MSG('me','TEST_CONTEXT','Boss','Player',0,'Context')
++                if i%100==0 then tick(2000) end
++            end
++            events.COMBAT_MSG('me','SPELL_DAMAGE','Boss','Player',90,'Attack','PHYSICAL',100,nil,'HIT')
++            click('ACA_Report')
++            events.COMBAT_MSG('me','SPELL_DAMAGE','Boss','Player',90,'Late','PHYSICAL',101,nil,'HIT')
++            advance(13000)
++        ''')
++        parts = [packet.split(';') for packet in self.saved]
++        self.assertGreater(len(parts), 2)
++        total, length = int(parts[0][3]), int(parts[0][4])
++        self.assertEqual(len(parts), total)
++        self.assertEqual([int(part[2]) for part in parts], list(range(1,total+1)))
++        data = b''.join(bytes.fromhex(part[5]) for part in parts)
++        self.assertEqual(len(data), length)
++        self.assertLessEqual(length, 4_000_000)
++        head, *snapshot = [json.loads(line) for line in data.splitlines()]
++        self.assertEqual(head['rows'], len(snapshot))
++        self.assertEqual(head['rows'], 3000)
++        self.assertGreater(head['trimmed'], 0)
++        self.assertEqual([r['amount'] for r in snapshot if r['kind']=='event'], [100])
++        self.assertFalse(any(r['kind']=='end' for r in snapshot))
++
++
+ if __name__=='__main__':
+     unittest.main()

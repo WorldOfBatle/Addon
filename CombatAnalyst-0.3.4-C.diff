@@ -1,0 +1,760 @@
+--- a/ArcheRageCombatAnalyst/CombatAnalyst.lua
++++ b/ArcheRageCombatAnalyst/CombatAnalyst.lua
+@@ -66,14 +66,14 @@
+     if t == 'boolean' then return v end
+     if t ~= 'nil' then return '[' .. t .. ' omitted]' end
+ end
+-local jsonArray={}
++local jsonArray,jsonNull={},{}
+ local function json(v, depth)
+     depth = depth or 0
+     local t = type(v)
+     if t == 'string' then return quote(v) end
+     if t == 'number' then return v==v and math.abs(v)<math.huge and (tostring(v):gsub(',', '.')) or 'null' end
+     if t == 'boolean' then return tostring(v) end
+-    if t ~= 'table' or depth > 8 then return 'null' end
++    if v==jsonNull or t~='table' or depth>8 then return 'null' end
+     local parts = {}
+     if getmetatable(v)==jsonArray then
+         for i,item in ipairs(v) do parts[i]=json(item,depth+1) end
+@@ -261,6 +261,7 @@
+ local dirtyAt
+ local profileJob, requestedProfile
+ local gearCache, profileGear, profileComplete, publishedProfile={},nil,nil,nil
++local loadout, equipmentRevision=nil,0
+ local catalogHash, changed, learning={}, {}, {}
+ local function emitChanged(key,row)
+     local signature=json(row)
+@@ -401,11 +402,12 @@
+ end
+ local function snapshot(s,why)
+     dirtyAt=nil
++    local revision=equipmentRevision
+     snapshotId=snapshotId+1
+     if snapshotPlayer~=s.player then
+         if snapshotPlayer then learning={} end
+         gearCache,changed={}, {}
+-        profileGear,profileComplete,publishedProfile=nil,nil,nil
++        profileGear,profileComplete,publishedProfile,loadout=nil,nil,nil,nil
+     end
+     snapshotPlayer=s.player
+     local unavailable={}
+@@ -474,9 +476,25 @@
+     profileComplete=main and off and main.equipped and off.equipped and main.tooltip_hash~=nil and off.tooltip_hash~=nil or false
+     profileGear=gearState
+     publishedProfile=snapshotId
++    local gs=unit('UnitGearScore','player',false)
++    local pieces,complete={},next(gearState)~=nil
++    for slot,item in pairs(gearState) do
++        if item.tooltip_hash then
++            pieces[slot]={tooltip_hash=item.tooltip_hash,item_type=item.item_type}
++        elseif item.id_status=='ok' and item.item_type==0 then
++            pieces[slot]='empty'
++        else
++            complete=false
++        end
++    end
++    loadout=nil
++    if complete and gs and gs>=0 and revision==equipmentRevision then
++        local signature=json({gs=gs,slots=pieces})
++        loadout={player=s.player,gs=gs,hash=hash(signature)..hash(signature:reverse())}
++    end
+     if why=='profile_changed' and not profileComplete then why='profile_changed_incomplete' end
+     put({kind='profile',snapshot=snapshotId,reason=why,state=s,callbacks=callbacks,gear=gearState,gear_complete=profileComplete,
+-        gs=unit('UnitGearScore','player',false),hp=s.hp,max_hp=s.max_hp,unavailable=unavailable})
++        gs=gs,hp=s.hp,max_hp=s.max_hp,unavailable=unavailable})
+     for _,row in ipairs(evolving) do coroutine.yield(); put(row) end
+     for _,who in ipairs({'player','target'}) do
+         for _,what in ipairs({'Buff','DeBuff'}) do
+@@ -492,7 +510,7 @@
+     profileJob={player=s.player,thread=coroutine.create(function() snapshot(s,why) end)}
+ end
+ local manualFile='ArcheRage_CombatAnalyst.settings'
+-local manualFields={'heir_level','epherund','branch_points','labor','gold','hotkey_action','hotkey_button','hotkey_option','hotkey_arg'}
++local manualFields={'scenario','heir_level','epherund','branch_points','labor','gold','hotkey_action','hotkey_button','hotkey_option','hotkey_arg'}
+ local function manualText(values)
+     local lines={}
+     for _,field in ipairs(manualFields) do lines[#lines+1]=field..'='..(values[field] or '') end
+@@ -536,10 +554,168 @@
+ end
+ 
+ local MAX_CASTS, MAX_GROUPS, MAX_TARGETS = 200, 128, 128
++local DEATH_WINDOW, DEATH_ENTRIES = 15000, 256
+ local precasts, precastLostAt={},nil
+ local function targetKey(dest)
+     if (type(dest)=='string' or type(dest)=='number') and dest~='' and dest~=0 and dest~='0' then
+         return tostring(dest)
++    end
++end
++local function timeline(a,row)
++    if a.traceCount==DEATH_ENTRIES then a.traceLostAt=a.trace[a.traceNext].at end
++    row.at=clock
++    a.trace[a.traceNext]=row
++    a.traceNext=a.traceNext%DEATH_ENTRIES+1
++    a.traceCount=math.min(DEATH_ENTRIES,a.traceCount+1)
++end
++local function deathReport(a,source)
++    local rows,events={},0
++    if a then
++        local first=a.traceCount==DEATH_ENTRIES and a.traceNext or 1
++        for offset=0,a.traceCount-1 do
++            local row=a.trace[(first+offset-1)%DEATH_ENTRIES+1]
++            if clock-row.at<=DEATH_WINDOW then
++                row.ms=math.floor(row.at-a.begin)
++                row.ago_ms=math.floor(clock-row.at)
++                row.at=nil
++                rows[#rows+1]=row
++                if row.event~='sample' then events=events+1 end
++            end
++        end
++    end
++    local limited=a and a.traceLostAt and clock-a.traceLostAt<=DEATH_WINDOW or nil
++    local parts=events>0 and math.ceil(#rows/4) or 0
++    put({kind='death_report',fight=a and a.id,source=source,status=events>0 and 'ok' or 'insufficient',
++        window_ms=DEATH_WINDOW,parts=parts,events=events,limited=limited})
++    for first=1,parts*4,4 do
++        local chunk={}
++        for i=first,math.min(first+3,#rows) do chunk[#chunk+1]=rows[i] end
++        put({kind='death_report',fight=a.id,source=source,status='ok',part=math.floor((first-1)/4)+1,
++            parts=parts,entries=setmetatable(chunk,jsonArray)})
++    end
++end
++local function targetDeath(a,s,source)
++    local id=targetKey(s.target_id)
++    local t=id and a.targets[id]
++    if t and not t.kill and s.target_hp==0 and type(s.target_max_hp)=='number' and s.target_max_hp>0 then
++        t.kill,t.killSource=math.floor(clock-a.begin),source
++    end
++end
++local function playerDead(s)
++    return s.player and s.hp==0 and type(s.max_hp)=='number' and s.max_hp>0
++end
++local function damagePeaks(a,amount)
++    local w=a.damageWindow
++    -- Keep one bucket for all damage received within the same update.
++    local last=w.rows[w.tail]
++    if not last or last.ms~=clock then
++        w.tail=w.tail+1
++        last={ms=clock,amount=0}
++        w.rows[w.tail]=last
++    end
++    last.amount=last.amount+amount
++    w.sum1,w.sum3=w.sum1+amount,w.sum3+amount
++    while w.rows[w.head1].ms<=clock-1000 do
++        w.sum1=w.sum1-w.rows[w.head1].amount
++        w.head1=w.head1+1
++    end
++    while w.rows[w.head3].ms<=clock-3000 do
++        w.sum3=w.sum3-w.rows[w.head3].amount
++        w.rows[w.head3]=nil
++        w.head3=w.head3+1
++    end
++    w.peak1,w.peak3=math.max(w.peak1,w.sum1),math.max(w.peak3,w.sum3)
++end
++local incomingFields={BLOCK='block',PARRY='parry',DODGE='dodge',CRITICAL='critical',HIT='hit',MISS='miss'}
++local function incomingResult(a,source,name,event,id,amount,result,mode)
++    local melee=event:sub(1,6)=='MELEE_'
++    local groupKey=json({source=source,ability=name,melee=melee})
++    source=utf8Prefix(source,128)
++    name=utf8Prefix(name,128)
++    local row=a.incomingGroups[groupKey]
++    if not row then
++        if a.incomingCount>=MAX_GROUPS then a.incomingLimited=true; return end
++        row={source=source,ability=name,melee=melee,damage={},outcomes={}}
++        a.incomingGroups[groupKey]=row
++        a.incomingCount=a.incomingCount+1
++    end
++    if id then row.id=row.id==nil and id or (row.id==id and id or false) end
++    local field=incomingFields[result] or 'unknown'
++    row.outcomes[field]=(row.outcomes[field] or 0)+1
++    if mode=='damage' and amount then
++        local ms=math.floor(clock-a.begin)
++        local r=row.damage[event]
++        if not r then
++            r={source=source,source_unknown=not source or source=='',ability=name,event=event,
++                first_ms=ms,hits=0,damage=0,max_hit=0,max_hit_ms=ms}
++            row.damage[event]=r
++        end
++        r.hits,r.damage,r.last_ms=r.hits+1,r.damage+amount,ms
++        if amount>r.max_hit then r.max_hit,r.max_hit_ms=amount,ms end
++    end
++end
++local function incomingSummaries(a)
++    local result={}
++    for _,row in pairs(a.incomingGroups) do
++        local counts={kind='incoming_outcome',fight=a.id,source=row.source,source_unknown=not row.source or row.source=='',
++            ability=row.melee and 'MELEE' or row.ability,ability_id=row.id or nil,
++            block=0,parry=0,dodge=0,critical=0,hit=0,miss=0,unknown=0}
++        for field,n in pairs(row.outcomes) do counts[field]=n end
++        put(counts)
++        for _,r in pairs(row.damage) do result[#result+1]=r end
++    end
++    table.sort(result,function(a,b)
++        if a.max_hit~=b.max_hit then return a.max_hit>b.max_hit end
++        if a.damage~=b.damage then return a.damage>b.damage end
++        if a.first_ms~=b.first_ms then return a.first_ms<b.first_ms end
++        if a.source~=b.source then return (a.source or '')<(b.source or '') end
++        if a.ability~=b.ability then return (a.ability or '')<(b.ability or '') end
++        return a.event<b.event
++    end)
++    local top={}
++    for i,r in ipairs(result) do
++        local detail={kind='incoming_summary',fight=a.id}
++        for k,v in pairs(r) do detail[k]=v end
++        put(detail)
++        if i<=12 then top[i]=r end
++    end
++    while #json(top)>6500 do top[#top]=nil end
++    return top,#result
++end
++local series,seriesOrder,seriesExcluded={}, {}, 0
++local function addSeries(a,ttk,dps)
++    if not a.loadoutHash or a.loadoutChanged then seriesExcluded=seriesExcluded+1; return end
++    local key=json({scenario=a.scenario,loadout_hash=a.loadoutHash})
++    local row=series[key]
++    if not row then
++        row={scenario=a.scenario,loadoutHash=a.loadoutHash,count=0,ttks={},ttkSum=0,dpsCount=0,dpsSum=0,
++            crits=0,outcomes=0}
++        series[key]=row
++        seriesOrder[#seriesOrder+1]=row
++    end
++    row.count=row.count+1
++    if ttk then
++        row.ttks[#row.ttks+1]=ttk
++        row.ttkSum=row.ttkSum+ttk
++    end
++    if a.min_hp then row.hp=math.min(row.hp or a.min_hp,a.min_hp) end
++    if a.low then row.hpPct=math.min(row.hpPct or a.low,a.low) end
++    if dps then row.dpsCount,row.dpsSum=row.dpsCount+1,row.dpsSum+dps end
++    row.crits,row.outcomes=row.crits+a.outCrits,row.outcomes+a.outKnown
++end
++local function seriesSummary(reason)
++    for _,row in ipairs(seriesOrder) do
++        table.sort(row.ttks)
++        local n=#row.ttks
++        local median=n>0 and (row.ttks[math.floor((n+1)/2)]+row.ttks[math.ceil((n+1)/2)])/2 or nil
++        put({kind='series_summary',reason=reason,status='ok',scenario=row.scenario or jsonNull,
++            loadout_hash=row.loadoutHash,fights=row.count,ttk_count=n,avg_ttk_ms=n>0 and row.ttkSum/n or nil,
++            median_ttk_ms=median,min_hp=row.hp,min_hp_pct=row.hpPct,crit_rate=row.outcomes>0 and row.crits/row.outcomes or nil,
++            crit_outcomes_known=row.outcomes,avg_dps=row.dpsCount>0 and row.dpsSum/row.dpsCount or nil,
++            dps_count=row.dpsCount,excluded_loadout_fights=seriesExcluded})
++    end
++    if #seriesOrder==0 then
++        put({kind='series_summary',reason=reason,status='insufficient',fights=0,excluded_loadout_fights=seriesExcluded})
+     end
+ end
+ local function abilityKey(id,name,melee)
+@@ -733,23 +909,32 @@
+     if not active then return end
+     local row={kind='sample',fight=active.id}
+     for k,v in pairs(s) do row[k]=v end
+-    health(s.hp,s.max_hp)
+-    if s.player==active.player and type(s.mp)=='number' and s.mp>=0 then
+-        active.minMp=math.min(active.minMp or s.mp,s.mp)
++    if s.player==active.player then
++        health(s.hp,s.max_hp)
++        if type(s.mp)=='number' and s.mp>=0 then active.minMp=math.min(active.minMp or s.mp,s.mp) end
++        if s.hp then timeline(active,{event='sample',hp=s.hp,max_hp=s.max_hp}) end
++        targetDeath(active,s,'hp_zero_observed')
+     end
+     if s.target_id and s.target_id~=active.focus then
+         active.focus=s.target_id; row.focus_changed=true
+     end
+     put(row)
+ end
+-local nextFight = 0
++local nextFight,lastDeadPlayer = 0,nil
+ local function start(player, why)
+     nextFight = nextFight+1
+     active={id=nextFight, player=player, begin=clock, last=clock, outgoing=0, incoming=0, given=0, healing=0, events=0, unparsed=0, dropped=0,
+         targets={}, distinct=0, gaps=0, max_dt=0, missing=0, unknownIds=0, abilities={}, abilityOrder={},
+-        effectStats={}, effectOrder={}, casts={}, skillNames={},
++        effectStats={}, effectOrder={}, casts={}, skillNames={}, trace={},traceNext=1,traceCount=0,
++        incomingGroups={},incomingCount=0,outCrits=0,outKnown=0,scenario=manual.scenario,
++        damageWindow={rows={},head1=1,head3=1,tail=0,sum1=0,sum3=0,peak1=0,peak3=0},
+         catalog=skillIndex and skillIndex.player==player and not dirtyAt and skillIndex or nil}
+     local r={kind='start',fight=active.id,player=player,reason=why,gs=unit('UnitGearScore','player',false),level=unit('UnitLevel','player')}
++    if loadout and loadout.player==player and loadout.gs==r.gs then active.loadoutHash=loadout.hash end
++    active.startGs=r.gs
++    r.scenario=active.scenario or jsonNull
++    r.loadout_hash=active.loadoutHash or jsonNull
++    r.loadout_status=active.loadoutHash and 'ok' or 'unavailable'
+     if previous then r.prior=previous; r.prior_age_ms=math.floor(clock-lastSample) end
+     r.snapshot=publishedProfile or 0; r.profile_pending=dirtyAt~=nil or profileJob~=nil
+     if snapshotPlayer==player then r.gear,r.gear_complete=profileGear,profileComplete end
+@@ -769,17 +954,45 @@
+     end
+     recent={}; auras(true)
+ end
+-local function finish(reason)
++local function finish(reason,currentState)
+     if not active then return end
+     local a=active
+-    local s=readState(); sample(s)
++    local s=currentState or readState()
++    sample(s)
+     local endMp=s.player==a.player and type(s.mp)=='number' and s.mp>=0 and s.mp or nil
+     local ms=math.max(0, a.last-a.begin)
++    local ws=a.damageWindow
++    local dps=ms>0 and math.floor(a.outgoing*1000/ms+0.5) or nil
+     local resolved=combatSummaries(a)
++    local incomingTop,incomingGroups=incomingSummaries(a)
++    local killed,lastKill=0,0
+     for id,t in pairs(a.targets) do
++        if t.kill then killed=killed+1; lastKill=math.max(lastKill,t.kill) end
+         put({kind='target_summary',fight=a.id,target_key=id,target=t.name,first_ms=t.first,last_ms=t.last,
+-             logged_damage=t.damage,hits=t.hits})
+-    end
++             logged_damage=t.damage,hits=t.hits,kill_ms=t.kill,ttk_ms=t.kill and math.max(0,t.kill-t.first) or nil,
++             kill_status=t.kill and t.killSource or 'unknown'})
++    end
++    local groupTtk,outcome
++    if s.player==a.player and playerDead(s) then
++        outcome='death'
++        if lastDeadPlayer~=a.player then
++            deathReport(a,reason=='unit_dead' and reason or 'hp_zero_observed')
++            lastDeadPlayer=a.player
++        end
++    elseif killed>0 and killed==a.distinct and a.missing==0 then
++        outcome,groupTtk='win',lastKill
++    elseif reason=='idle_10s' then
++        outcome='unknown'
++    else
++        outcome='aborted'
++    end
++    if a.loadoutHash and s.player==a.player then
++        local endGs=unit('UnitGearScore','player',false)
++        if endGs~=a.startGs then a.loadoutChanged=true end
++    elseif a.loadoutHash then
++        a.loadoutChanged=true
++    end
++    addSeries(a,groupTtk,dps)
+     put({kind='end',fight=a.id,reason=reason,first_to_last_ms=math.floor(ms),observed_ms=math.floor(clock-a.begin),
+         damage_out=a.outgoing,damage_in=a.incoming,heal_out=a.given,callbacks=callbacks,heal_received=a.healing,min_hp=a.min_hp,
+         min_hp_pct=a.low,min_hp_at_ms=a.low_ms,max_update_ms=a.max_dt,updates_over_150ms=a.gaps,
+@@ -788,9 +1001,15 @@
+         mana_start=a.startMp,mana_end=endMp,min_mana=a.minMp,
+         mana_net_spent=endMp and a.startMp and a.startMp-endMp or nil,
+         mana_status=a.startMp and endMp and 'ok' or (a.minMp and 'partial' or 'unavailable'),
++        dtps=ms>0 and a.incoming*1000/ms or nil,hps=ms>0 and a.healing*1000/ms or nil,
++        hps_out=ms>0 and a.given*1000/ms or nil,peak_damage_1s=ws.peak1,peak_damage_3s=ws.peak3,
++        outcome=outcome,group_ttk_ms=groupTtk,targets_killed=killed,scenario=a.scenario or jsonNull,
++        loadout_hash=not a.loadoutChanged and a.loadoutHash or jsonNull,
++        loadout_status=a.loadoutChanged and 'changed' or (a.loadoutHash and 'ok' or 'unavailable'),
++        damage_in_by_source=incomingTop,damage_in_groups=incomingGroups,damage_in_limited=a.incomingLimited or #incomingTop<incomingGroups,
+         ability_summary_limited=a.abilityLimited,effect_summary_limited=a.effectsLimited,cast_sequence_limited=a.castsLimited,
+         events=a.events,unparsed=a.unparsed,dropped=a.dropped,queue_loss_total=lost,
+-        dps=ms>0 and math.floor(a.outgoing*1000/ms+0.5) or nil,final=s})
++        dps=dps,final=s})
+     active=nil; flush()
+ end
+ local function onCombat(...)
+@@ -834,7 +1053,7 @@
+     end
+     if not active then
+         local hp=unit('UnitHealth','player')
+-        if hp==0 and previous and previous.hp==0 then return end
++        if hp==0 and (lastDeadPlayer==player or (previous and previous.player==player and previous.hp==0)) then return end
+         start(player,'own_hit_or_miss')
+     end
+     if own and hit then active.last=clock end
+@@ -847,7 +1066,10 @@
+         amount=math.abs(amount)
+         if mode=='damage' then
+             if source==player then active.outgoing=active.outgoing+amount end
+-            if target==player then active.incoming=active.incoming+amount end
++            if target==player then
++                active.incoming=active.incoming+amount
++                damagePeaks(active,amount)
++            end
+         elseif mode=='heal' then
+             if target==player then active.healing=active.healing+amount end
+             if source==player then active.given=active.given+amount end
+@@ -858,6 +1080,16 @@
+     if target==player and (hit or mode=='heal') then
+         hp=unit('UnitHealth','player'); mh=unit('UnitMaxHealth','player')
+         health(hp,mh)
++    end
++    if target==player and hit then
++        local label=spell and name or nil
++        incomingResult(active,type(source)=='string' and source or nil,label,event,id,amount,
++            mode=='miss' and result or damageOutcome,mode)
++    end
++    if target==player and (hit or mode=='heal' or mode=='aura') then
++        timeline(active,{event=event,source=utf8Prefix(source,128),target=utf8Prefix(target,128),
++            ability=utf8Prefix(name,128),ability_id=id,amount=amount,
++            result=utf8Prefix(result or damageOutcome,32),hp=hp,max_hp=mh})
+     end
+     if type(event)=='string' and event:sub(1,6)=='SPELL_' and type(abilityId)=='number' and abilityId>0 then aid=abilityId end
+     if own and spell and (hit or mode=='heal') and active.events<=MAX_FIGHT_EVENTS then
+@@ -894,6 +1126,10 @@
+                 if target~=player then addTarget(row,key or targetKey(dest)) end
+             end
+         end
++        if mode=='damage' and (damageOutcome=='CRITICAL' or damageOutcome=='HIT') then
++            active.outKnown=active.outKnown+1
++            if damageOutcome=='CRITICAL' then active.outCrits=active.outCrits+1 end
++        end
+     elseif own and mode=='heal' and amount then
+         local row=abilityStats(active,id,name,false)
+         if row then
+@@ -992,6 +1228,16 @@
+     flush()
+ end
+ local lastAura=-1000
++local function unitDead(s)
++    if active and active.player==s.player then
++        targetDeath(active,s,'unit_dead_with_zero_hp')
++        if playerDead(s) then finish('unit_dead',s) end
++    elseif playerDead(s) and lastDeadPlayer~=s.player then
++        deathReport(nil,'unit_dead')
++        lastDeadPlayer=s.player
++        flush()
++    end
++end
+ local function tick(dt)
+     if type(dt)~='number' or dt~=dt or dt<0 or dt>=math.huge then return end
+     clock=clock+dt
+@@ -1005,10 +1251,11 @@
+     if clock-lastSample >= (active and SAMPLE_MS or 500) then
+         lastSample=clock
+         local s=readState()
++        if lastDeadPlayer and s.player==lastDeadPlayer and type(s.hp)=='number' and s.hp>0 then lastDeadPlayer=nil end
+         if active then
+-            if s.player and s.player~=active.player then finish('character_changed')
+-            elseif type(s.hp)=='number' and s.hp==0 and type(s.max_hp)=='number' and s.max_hp>0 then finish('hp_zero_observed')
+-            elseif clock-active.last>=IDLE_MS then finish('idle_10s')
++            if s.player and s.player~=active.player then finish('character_changed',s)
++            elseif playerDead(s) then finish('hp_zero_observed',s)
++            elseif clock-active.last>=IDLE_MS then finish('idle_10s',s)
+             else sample(s) end
+         end
+         if armed and active and clock-lastAura>=500 then
+@@ -1086,7 +1333,7 @@
+     local ok,res=pcall(function() return UIParent:SetEventHandler(event,onCombat) end)
+     subscribed=ok and res~=false
+     diagnostics.event_registered=subscribed
+-    -- These events are diagnostic only. Their positional arguments are not interpreted.
++    -- Death notifications trigger a health read; their positional arguments remain raw.
+     for _,name in ipairs({'SPELLCAST_START','SPELLCAST_STOP','SPELLCAST_SUCCEEDED','UNIT_DEAD','UNIT_DEAD_NOTICE','UNIT_COMBAT_STATE_CHANGED','BUFF_UPDATE','DEBUFF_UPDATE','UNIT_EQUIPMENT_CHANGED','ABILITY_CHANGED','SKILL_LEARNED','HEIR_SKILL_LEARN','LEVEL_CHANGED'}) do
+         local eventName=name
+         local eok,eres=pcall(function() return UIParent:SetEventHandler(eventName,function(...)
+@@ -1102,16 +1349,27 @@
+                 dirtyAt=clock+2000
+                 seenSkills={}; skillCount=0
+             end
+-            if not active and not eventName:find('SPELLCAST',1,true) then return end
++            if eventName=='UNIT_EQUIPMENT_CHANGED' then
++                equipmentRevision=equipmentRevision+1
++                loadout=nil
++                if active then active.loadoutChanged=true end
++            end
++            if not active and eventName~='UNIT_DEAD' and not eventName:find('SPELLCAST',1,true) then return end
+             local raw,n={},select('#',...)
+             for i=1,math.min(n,64) do raw[tostring(i)]=scalar(select(i,...)) end
+             local row={kind='aux',observed_ms=math.floor(clock),event=eventName,argc=n,args=raw}
+             if active then row.fight=active.id; put(row)
++            elseif eventName=='UNIT_DEAD' then put(row)
+             else recent[#recent+1]=row; if #recent>48 then table.remove(recent,1) end end
++            if eventName=='UNIT_DEAD' then unitDead(readState()) end
+         end) end)
+         diagnostics[eventName]=eok and eres~=false
+     end
+-    local lok,lres=pcall(function() return UIParent:SetEventHandler('LEAVING_WORLD_STARTED',function() finish('leaving_world'); flush() end) end)
++    local lok,lres=pcall(function() return UIParent:SetEventHandler('LEAVING_WORLD_STARTED',function()
++        finish('leaving_world')
++        seriesSummary('leaving_world')
++        flush()
++    end) end)
+     diagnostics.leaving_world=lok and lres~=false
+     diagnostics.unit_name_available=type(unit('UnitName','player'))=='string'
+     put({kind='load',version=VERSION,diagnostics=diagnostics,scope='own events + nearby combat events only during active fight',timing='UI OnUpdate dt assumed milliseconds'})
+@@ -1162,6 +1420,11 @@
+             put({kind='checkpoint',callbacks=callbacks,snapshot=snapshotId,loss=lost,version=VERSION})
+             flush()
+             if status then status:SetText(lastError and (#queue>0 and 'Сбой записи' or 'Резерв') or 'Запись завершена') end end)
++        button('ACA_Series','Итоги серии',174,function()
++            seriesSummary('manual')
++            flush()
++            status:SetText(lastError and 'Итоги: проверь отчёт' or 'Итоги серии записаны')
++        end,90,150)
+         button('ACA_Audit','Аудит API (вне боя)',8,function()
+             local _,inCombat=rawRead('X2Player','PlayerInCombat')
+             if active or inCombat==true then
+@@ -1172,10 +1435,10 @@
+                 auditJob=coroutine.create(audit)
+                 status:SetText('Аудит запланирован')
+             end
+-        end,90,326)
++        end,90,150)
+         local manualOK=pcall(function()
+             local editor=frame:CreateChildWidget('editboxmultiline','ACA_ManualFields',0,true)
+-            editor:SetExtent(324,118); editor:AddAnchor('TOPLEFT',frame,8,156)
++            editor:SetExtent(324,164); editor:AddAnchor('TOPLEFT',frame,8,156)
+             editor:SetText(manualText(manual))
+             safe(function() editor:SetMaxTextLength(2048) end)
+             safe(function()
+@@ -1198,12 +1461,12 @@
+                     status:SetText(storage=='file' and 'Поля сохранены' or 'Поля сохранены до выхода')
+                 end
+                 flush()
+-            end,278,150)
++            end,324,150)
+             apply:Show(false)
+             local open=false
+             button('ACA_Manual','Ручные поля',8,function()
+                 open=not open
+-                frame:SetExtent(340,open and 314 or 156)
++                frame:SetExtent(340,open and 360 or 156)
+                 editor:Show(open)
+                 apply:Show(open)
+             end,124,150)
+--- a/README_CombatAnalyst.txt
++++ b/README_CombatAnalyst.txt
+@@ -1,5 +1,5 @@
+ ArcheRage Combat Analyst 0.3.4
+-Контрольная точка блоков A и B
++Контрольная точка блоков A, B и C
+ 
+ УСТАНОВКА
+ Закрой клиент и помести CombatAnalyst.lua и toc.g в Documents\ArcheRage\Addon\ArcheRageCombatAnalyst. Запусти игру и включи аддон. Для отката восстанови CombatAnalyst.lua из CombatAnalyst.lua.0.3.3.bak. Копия содержит исходный промежуточный Lua, который уже был помечен как 0.3.4.
+@@ -8,9 +8,11 @@
+ - «Пауза» завершает текущий бой в журнале и приостанавливает сбор. Повторное нажатие возобновляет сбор.
+ - «Сохранить» завершает текущий бой в журнале, записывает checkpoint и запрашивает снимок вне боя. Снимок и справочные данные собираются по кадрам. Дождись появления profile_end и следующих за ним справочных записей в JSONL.
+ - «Аудит API (вне боя)» запускает диагностический сбор по кадрам. Запись api_audit со stage=done отмечает завершение. Методы, найденные при перечислении, используются только по явному списку разрешённых чтений.
++- «Итоги серии» записывает series_summary по завершённым боям. Текущий бой продолжается.
+ - «Ручные поля» открывает редактор. Введи значения после знака = и нажми «Применить». Пустое значение очищает поле. Значения хранятся строками в ArcheRage_CombatAnalyst.settings. При запрете записи в файл они сохраняются до выгрузки аддона, с storage=session в журнале.
+ 
+ РУЧНЫЕ ПОЛЯ И ПРИВЯЗКИ
++- scenario — метка для следующих боёв, например «Архат x1». Очистка даёт scenario=null. Применённая во время боя метка действует со следующего боя.
+ - heir_level — героический уровень.
+ - epherund — выбранный Эфе'рунд.
+ - branch_points — очки веток в удобном текстовом формате.
+@@ -34,11 +36,19 @@
+ - heal_summary группирует исходящее и полученное лечение по умению. overheal_status=unknown означает, что исходный формат события не даёт подтверждённого значения избыточного лечения. Для маны end содержит начальное, конечное и минимальное наблюдённое значения. mana_net_spent показывает разницу между стартом и концом с учётом восстановления.
+ - effect_summary содержит число наложений и снятий, максимум стаков при наличии наблюдения и uptime_ms по завершённым интервалам, в которых эффект был хотя бы на одной отслеживаемой цели. При незакрытых или непарных событиях uptime_status=partial.
+ - removable_debuff показывает меняющиеся результаты чтения снимаемых дебаффов игрока. Счётчик читается не чаще раза в секунду боя, детали — по одному слоту на кадр, до 16 за опрос. В записи есть elapsed_ms и статус метода.
++- end содержит dtps, hps по полученному лечению и hps_out по исходящему. Знаменатель — интервал от первого до последнего боевого попадания или промаха с участием игрока. peak_damage_1s и peak_damage_3s — максимальные суммы входящего урона в скользящих окнах 1 и 3 секунды.
++- target_summary.kill_ms — момент первого подтверждённого наблюдения нулевого HP цели от начала боя. ttk_ms отсчитывается от первого зарегистрированного урона по этой цели. Для подтверждения ID выбранной цели должен совпасть с target_key из события урона. group_ttk_ms — время до последнего подтверждённого убийства при outcome=win. win требует подтверждения для всех целей с нанесённым уроном и отсутствия урона по целям без ID. Прочие исходы — death, aborted при ручном завершении или выходе и unknown при истечении таймера без подтверждения.
++- incoming_outcome считает блоки, парирования, уклонения, криты, обычные попадания и промахи по источнику и умению. Неопознанные исходы идут в unknown. incoming_summary содержит группы входящего урона и время максимального удара. end.damage_in_by_source содержит до 12 крупнейших таких групп.
++- death_report при подтверждённой смерти игрока содержит до 15 секунд входящих событий, эффектов, лечения и снимков HP. Событие UNIT_DEAD запускает чтение HP. Тот же отчёт формируется, если нулевой HP обнаружит плановый замер. При отсутствии боевых событий ставится status=insufficient. Записи entries разделены на части, limited отмечает обрезку истории.
++- loadout_hash в start и end основан на хэшах подсказок всех слотов из снимка с учётом пустых слотов и общего GS. Если снимок неполон или за бой изменилась экипировка, состояние видно в loadout_status, а неизвестный хэш записывается как null.
++- series_summary пишется по кнопке «Итоги серии» и при LEAVING_WORLD_STARTED. Группировка по scenario и loadout_hash. Бои без подтверждённого комплекта и со сменой экипировки учитываются в excluded_loadout_fights. TTK берётся из подтверждённых побед. Среднее DPS и доля критов используют доступные значения. Отдельно указано число боёв и наблюдений для каждого среднего.
+ 
+ ПРОВЕРКА В КЛИЕНТЕ
+ Вне боя нажми «Сохранить». Проверь ArcheRage_CombatAnalyst.jsonl на записи gear, evolving, socket_item, skill_catalog, synergy_map и skill_state. Повтори сохранение с прежним комплектом и каталогом. Проверь, что новые строки gear и skill_catalog появляются при изменении соответствующих данных. Введи ОР, примени настройку и проверь manual. Задай известное внутреннее имя привязки и проверь hotkey_binding.
+ 
+ В бою примени одно умение несколько раз, используй лечение и дождись снимаемого дебаффа. После боя найди записи одного fight. Сверь исходы в event с ability_summary, интервалы cast_sequence с событиями успешных применений, а лечение и изменения маны — с heal_summary и end.
+ 
++Задай scenario через «Ручные поля», заверши два боя с одним комплектом и один после смены экипировки. Нажми «Итоги серии» и проверь отдельные строки по каждому loadout_hash. Для сверки TTK сравни нулевой HP цели в sample с kill_ms в target_summary.
++
+ СТАТУС СОВМЕСТИМОСТИ
+-В исходном Lua для этой контрольной точки отсутствовали обработчики окна пробуждения, кнопка «Боевой отчёт» для Report Bridge и реализация записей материалов, заданий, кошелька и входящих сводок из клиентского 0.3.3. Четыре исходных теста пока падают. Синтаксис Lua 5.1 и тесты блоков A и B прошли локально, в том числе воспроизведение данных экипировки и событий боя из клиентского JSONL 0.3.3. Блоки C–E и измерение задержек в клиенте остаются впереди.
++В текущей контрольной точке восстановлены входящие сводки клиентского 0.3.3. Обработчики окна пробуждения, кнопка «Боевой отчёт» для Report Bridge и записи материалов, заданий и кошелька ещё отсутствуют. Четыре исходных теста пока падают. Синтаксис Lua 5.1 и тесты блоков A–C прошли локально, в том числе воспроизведение экипировки, боевых событий и замеров HP целей из клиентского JSONL 0.3.3. Блоки D–E и измерение задержек в клиенте остаются впереди.
+--- a/ArcheRage_Addon_Changes.txt
++++ b/ArcheRage_Addon_Changes.txt
+@@ -1,3 +1,10 @@
++ArcheRage Combat Analyst 0.3.4 — блок C
++
++- Добавлены DTPS, HPS, пики входящего урона за 1 и 3 секунды, исход боя, времена подтверждённых убийств и групповой TTK. Восстановлены incoming_summary и end.damage_in_by_source. Добавлены incoming_outcome и death_report.
++- Сценарий задаётся через «Ручные поля». loadout_hash строится из хэшей подсказок слотов и GS. «Итоги серии» и выход из мира записывают серии по сценарию и комплекту.
++- Локально проверены Lua 5.1 и десять тестов блоков A–C, включая воспроизведение клиента 0.3.3 с тремя подтверждёнными целями в групповом бою. Четыре исходных теста всё ещё падают. toc.g прежний.
++- В клиенте предстоит проверить доставку UNIT_DEAD, связь наблюдений HP с событием, смену экипировки и сценария через UI, длительность кадров. Блоки D–E впереди.
++
+ ArcheRage Combat Analyst 0.3.4 — блок B
+ 
+ - Добавлены ability_summary, cast_sequence, heal_summary, effect_summary и removable_debuff. Продолжено использование schema 2, toc.g прежний.
+--- a/test_combat_analyst.py
++++ b/test_combat_analyst.py
+@@ -502,5 +502,191 @@
+                          sum(e['amount'] for e in events if e['mode']=='heal' and e.get('target')==player))
+ 
+ 
++class BlockC(unittest.TestCase):
++    setUp = CombatAnalyst.setUp
++    run_lua = CombatAnalyst.run_lua
++
++    def test_group_win_damage_windows_and_incoming_outcomes(self):
++        rows = self.run_lua('''
++            local target,hp='a',1000
++            X2Unit.GetUnitId=function(_,unit) if unit=='target' then return target end end
++            local playerHP=X2Unit.UnitHealth
++            X2Unit.UnitHealth=function(self,unit) return unit=='target' and hp or playerHP(self,unit) end
++            local c=events.COMBAT_MSG
++            c('a','SPELL_DAMAGE','Player','Boss',10,'Strike','PHYSICAL',100,nil,'HIT')
++            c('me','SPELL_DAMAGE','Boss','Player',90,'Strike back','PHYSICAL',200,nil,'HIT')
++            tick(500)
++            c('me','SPELL_DAMAGE','Boss','Player',90,'Strike back','PHYSICAL',300,nil,'CRITICAL')
++            c('me','SPELL_MISSED','Boss','Player',90,'Strike back','PHYSICAL','BLOCK')
++            c('me','SPELL_MISSED','Boss','Player',90,'Strike back','PHYSICAL','PARRY')
++            c('me','SPELL_MISSED','Boss','Player',90,'Strike back','PHYSICAL','DODGE')
++            c('me','SPELL_HEALED','Ally','Player',50,'Heal','HOLY',50)
++            events.UNIT_DEAD('unrelated')
++            tick(500)
++            c('me','SPELL_DAMAGE','Boss','Player',90,'Strike back','PHYSICAL',400,nil,'HIT')
++            tick(500)
++            hp=0
++            events.UNIT_DEAD('opaque notification')
++            target,hp='b',1000
++            c('b','SPELL_DAMAGE','Player','Boss',10,'Strike','PHYSICAL',50,nil,'HIT')
++            tick(1500)
++            c('me','MELEE_DAMAGE',nil,'Player',-100,'HEALTH','HIT')
++            hp=0
++            tick(500)
++            events.LEAVING_WORLD_STARTED()
++        ''')
++        targets = {r['target_key']:r for r in rows if r['kind']=='target_summary'}
++        self.assertEqual((targets['a']['kill_ms'],targets['a']['ttk_ms'],targets['a']['kill_status']),
++                         (1500,1500,'unit_dead_with_zero_hp'))
++        self.assertEqual((targets['b']['kill_ms'],targets['b']['ttk_ms']), (3500,2000))
++        end = next(r for r in rows if r['kind']=='end')
++        self.assertEqual((end['outcome'],end['group_ttk_ms'],end['targets_killed']), ('win',3500,2))
++        self.assertEqual((end['peak_damage_1s'],end['peak_damage_3s']), (700,900))
++        self.assertAlmostEqual(end['dtps'], 1000/3)
++        self.assertAlmostEqual(end['hps'], 50/3)
++        start = next(r for r in rows if r['kind']=='start')
++        self.assertIsNone(start['scenario'])
++        self.assertIsNone(start['loadout_hash'])
++        boss = next(r for r in rows if r['kind']=='incoming_outcome' and r.get('source')=='Boss')
++        self.assertEqual([boss[k] for k in ('block','parry','dodge','critical','hit')], [1,1,1,1,2])
++        self.assertEqual(end['damage_in_by_source']['1']['max_hit_ms'], 1000)
++        self.assertEqual(end['damage_in_by_source']['1']['damage'], 900)
++        self.assertTrue(end['damage_in_by_source']['2']['source_unknown'])
++        self.assertFalse(any(r['kind']=='death_report' for r in rows))
++
++    def test_death_window_and_insufficient_history(self):
++        rows = self.run_lua('''
++            local hp=27000
++            X2Unit.UnitHealth=function(_,unit) return unit=='player' and hp or 100 end
++            local c=events.COMBAT_MSG
++            c('me','SPELL_DAMAGE','Boss','Player',11,'Old hit','PHYSICAL',100,nil,'HIT')
++            tick(9000)
++            c('me','SPELL_DAMAGE','Boss','Player',12,'New hit','PHYSICAL',300,nil,'HIT')
++            tick(5900)
++            c('me','SPELL_AURA_APPLIED','Boss','Player',51,'Debuff')
++            hp=100
++            tick(200)
++            c('me','SPELL_HEALED','Ally','Player',50,'Heal','HOLY',35)
++            hp=0
++            events.UNIT_DEAD('opaque',1)
++            events.UNIT_DEAD('duplicate',1)
++            hp=27000
++            tick(501)
++            hp=0
++            events.UNIT_DEAD('outside fight')
++        ''')
++        reports = [r for r in rows if r['kind']=='death_report']
++        self.assertEqual([r['status'] for r in reports if 'part' not in r], ['ok','insufficient'])
++        timeline = [event for r in reports for event in r.get('entries',[])]
++        self.assertEqual([e.get('ability') for e in timeline if 'ability' in e], ['New hit','Debuff','Heal'])
++        self.assertTrue(any(e.get('hp')==0 for e in timeline))
++        self.assertTrue(all(e['ago_ms']<=15000 for e in timeline))
++        self.assertEqual(next(r for r in rows if r['kind']=='end')['outcome'], 'death')
++
++    def test_series_separates_loadouts_and_captures_scenario_at_start(self):
++        rows = self.run_lua('''
++            local writer=io.open
++            io.open=function(path,mode)
++                if mode=='w' then return {write=function() return true end,close=function() return true end} end
++                return writer(path,mode)
++            end
++            local scenario='Repeat'
++            widgets.ACA_ManualFields.GetText=function() return 'scenario='..scenario end
++            click('ACA_ManualApply')
++            local hp,gs,target=100,6170,'a'
++            X2Unit.GetUnitId=function(_,unit) if unit=='target' then return target end end
++            local playerHP=X2Unit.UnitHealth
++            X2Unit.UnitHealth=function(self,unit) return unit=='target' and hp or playerHP(self,unit) end
++            X2Unit.UnitGearScore=function() return gs end
++            tick(2000)
++            for _=1,180 do tick(16) end
++            local function fight(k,killAt)
++                target,hp=k,100
++                events.COMBAT_MSG(k,'SPELL_DAMAGE','Player','Boss',10,'Strike','PHYSICAL',50,nil,'CRITICAL')
++                tick(100)
++                events.COMBAT_MSG(k,'SPELL_DAMAGE','Player','Boss',10,'Strike','PHYSICAL',50,nil,'HIT')
++                tick(killAt-100)
++                hp=0
++                events.UNIT_DEAD()
++                tick(10000)
++            end
++            fight('a',250)
++            fight('b',750)
++            bladeRate=40
++            events.UNIT_EQUIPMENT_CHANGED()
++            tick(5000)
++            for _=1,180 do tick(16) end
++            fight('c',500)
++            scenario='Other'
++            click('ACA_ManualApply')
++            events.COMBAT_MSG('d','SPELL_DAMAGE','Player','Boss',10,'Strike','PHYSICAL',50,nil,'HIT')
++            scenario='Later'
++            click('ACA_ManualApply')
++            events.UNIT_EQUIPMENT_CHANGED()
++            click('ACA_Series')
++            events.LEAVING_WORLD_STARTED()
++        ''')
++        starts = [r for r in rows if r['kind']=='start']
++        self.assertEqual([r['scenario'] for r in starts], ['Repeat','Repeat','Repeat','Other'])
++        first_hash, second_hash = starts[0]['loadout_hash'], starts[2]['loadout_hash']
++        self.assertIsNotNone(first_hash)
++        self.assertEqual(first_hash, starts[1]['loadout_hash'])
++        self.assertNotEqual(first_hash, second_hash)
++        summary = {r['loadout_hash']:r for r in rows if r['kind']=='series_summary' and r['reason']=='manual'}
++        self.assertEqual(set(summary), {first_hash,second_hash})
++        first = summary[first_hash]
++        self.assertEqual((first['fights'],first['avg_ttk_ms'],first['median_ttk_ms'],first['avg_dps'],first['crit_rate']),
++                         (2,500,500,1000,.5))
++        self.assertEqual(summary[second_hash]['fights'], 1)
++        end = [r for r in rows if r['kind']=='end'][-1]
++        self.assertEqual((end['scenario'],end['outcome'],end['loadout_hash'],end['loadout_status']),
++                         ('Other','aborted',None,'changed'))
++        self.assertTrue(all(r['excluded_loadout_fights']==1 for r in rows
++                            if r['kind']=='series_summary' and r['reason']=='leaving_world'))
++
++    def test_replay_client_group_target_health_033(self):
++        if not CLIENT_REPORT.is_file():
++            self.skipTest('Client report is unavailable')
++        with CLIENT_REPORT.open(encoding='utf-8-sig') as file:
++            header, *legacy = map(json.loads, file)
++        if header.get('version')!='0.3.3':
++            self.skipTest('Client report is not version 0.3.3')
++        start = next(r for r in legacy if r['kind']=='start')
++        same_fight = [r for r in legacy if r.get('fight')==start['fight']]
++        self.lua.globals().clientPlayer = start['player']
++        self.lua.execute('''
++            X2Unit.UnitName=function(_,who) if who=='player' then return clientPlayer end return targetName end
++            X2Unit.GetUnitId=function(_,who) if who=='target' then return targetId end end
++            X2Unit.UnitHealth=function(_,who) if who=='player' then return playerHP end return targetHP end
++            X2Unit.UnitMaxHealth=function(_,who) if who=='player' then return playerMax end return targetMax end
++        ''')
++        previous = start['ms']
++        zeroed = set()
++        for row in same_fight:
++            if row['kind'] not in ('sample','event'):
++                continue
++            if row['kind']=='sample':
++                for var,key in [('targetName','target'),('targetId','target_id'),('targetHP','target_hp'),
++                                ('targetMax','target_max_hp'),('playerHP','hp'),('playerMax','max_hp')]:
++                    self.lua.globals()[var] = row.get(key)
++                if row.get('target_hp')==0 and row.get('target_max_hp',0)>0:
++                    zeroed.add(row.get('target_id'))
++            self.lua.globals().delta = row['ms'] - previous
++            previous = row['ms']
++            self.lua.execute('tick(delta)')
++            if row['kind']=='event':
++                self.lua.globals().args = self.lua.table_from(
++                    {i:row['args'].get(str(i)) for i in range(1, row['argc'] + 1)})
++                self.lua.globals().argc = row['argc']
++                self.lua.execute('events.COMBAT_MSG(unpack(args,1,argc))')
++        rows = self.run_lua('events.LEAVING_WORLD_STARTED()')
++        targets = {r['target_key']:r for r in rows if r['kind']=='target_summary'}
++        self.assertGreaterEqual(len(zeroed), 2)
++        self.assertEqual({key for key,row in targets.items() if 'kill_ms' in row}, zeroed)
++        end = next(r for r in rows if r['kind']=='end')
++        self.assertEqual(end['outcome'], 'win')
++        self.assertEqual(end['group_ttk_ms'], max(r['kill_ms'] for r in targets.values()))
++
++
+ if __name__=='__main__':
+     unittest.main()

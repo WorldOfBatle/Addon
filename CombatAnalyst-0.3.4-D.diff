@@ -1,0 +1,1021 @@
+--- a/ArcheRageCombatAnalyst/CombatAnalyst.lua
++++ b/ArcheRageCombatAnalyst/CombatAnalyst.lua
+@@ -20,6 +20,8 @@
+     X2Skill='Info GetCooldown GetSkillTooltip',
+     X2Item='GetItemInfoByType',
+     X2Hotkey='GetOptionBinding GetOptionBindingButton',
++    X2Bag='Capacity CountItems GetBagItemInfo ItemStack',
++    X2Quest='GetActiveQuestListCount GetActiveQuestType GetQuestCategoryNameByQuestType IsCompleted IsTodayQuest GetQuestContextMainTitle GetQuestContextRewardItemAllCount GetQuestContextRewardItemName GetQuestContextRewardItemCount',
+ }
+ allowed.X2Unit=allowed.X2Unit..' '..table.concat(unitUnavailable,' ')
+ for object,names in pairs(allowed) do
+@@ -96,6 +98,7 @@
+         line=json({kind='oversize',seq=serial,session=session,ms=math.floor(clock),schema=2,original=r.kind,slot=r.slot,bytes=#line})
+     end
+     queue[#queue+1] = line
++    return serial
+ end
+ local function flush()
+     if #queue == 0 then return true end
+@@ -262,6 +265,8 @@
+ local profileJob, requestedProfile
+ local gearCache, profileGear, profileComplete, publishedProfile={},nil,nil,nil
+ local loadout, equipmentRevision=nil,0
++local gearDetails,progressBySlot={},{}
++local enchant={open=false,attempts={},pending={},nextResult=0}
+ local catalogHash, changed, learning={}, {}, {}
+ local function emitChanged(key,row)
+     local signature=json(row)
+@@ -273,6 +278,18 @@
+ local function scheduledRead(object,method,...)
+     coroutine.yield()
+     return rawRead(object,method,...)
++end
++local function equipmentProgress(slot,details,old)
++    if not old or old.item_type~=details.item_type or not old.progress or not details.progress then return end
++    local delta={}
++    for _,field in ipairs({'percent','minExp','minSectionExp'}) do
++        local before,after=old.progress[field],details.progress[field]
++        if before and after and before~=after then delta[field]=after-before end
++    end
++    if next(delta) then
++        put({kind='synthesis_progress',snapshot=snapshotId,previous_snapshot=old.snapshot,slot=slot,
++            item_type=details.item_type,name=details.name,before=old.progress,after=details.progress,delta=delta})
++    end
+ end
+ local function socketRows(slot,sockets)
+     if type(sockets)~='table' then return end
+@@ -403,11 +420,13 @@
+ local function snapshot(s,why)
+     dirtyAt=nil
+     local revision=equipmentRevision
++    local enchantRevision=enchant.revision
+     snapshotId=snapshotId+1
+     if snapshotPlayer~=s.player then
+         if snapshotPlayer then learning={} end
+         gearCache,changed={}, {}
+         profileGear,profileComplete,publishedProfile,loadout=nil,nil,nil,nil
++        gearDetails,progressBySlot={},{}
+     end
+     snapshotPlayer=s.player
+     local unavailable={}
+@@ -433,7 +452,7 @@
+     field('X2Player','PlayerInCombat')
+     local labels={}
+     for k,v in pairs(slots) do if type(v)=='number' then labels[v]=k end end
+-    local gearState,evolving={},{}
++    local gearState,evolving,nextGear={},{},{}
+     local function gear(i)
+         local st,id=scheduledRead('X2Equipment','GetEquippedItemType',i)
+         local ts,raw=scheduledRead('X2Equipment','GetEquippedItemTooltipInfo',i,false)
+@@ -460,6 +479,19 @@
+         end
+         gearState[i]={label=labels[i],item_type=scalar(id),equipped=equipped,id_status=st,
+             tooltip_hash=tooltipHash,gear_snapshot=old.snapshot}
++        local itemType=knownId(id) or knownId(tooltip.itemType)
++        local gsTotal=type(tooltip.gearScore)=='table' and tonumber(tooltip.gearScore.total) or nil
++        local maxGrade=tooltip.isMaxEvolvingGrade
++        if maxGrade==nil and evolve then maxGrade=evolve.isMaxEvolvingGrade end
++        local details={snapshot=snapshotId,item_type=itemType,name=utf8Prefix(tooltip.name,128),gs=gsTotal}
++        if evolve then
++            details.progress={percent=tonumber(evolve.percent),minExp=tonumber(evolve.minExp),
++                minSectionExp=tonumber(evolve.minSectionExp)}
++        end
++        if itemType then nextGear[i]=details end
++        emitChanged('gs_by_slot:'..i,{kind='gs_by_slot',slot=i,item_type=itemType,gs=gsTotal,
++            grade=scalar(tooltip.grade or tooltip.itemGrade),isMaxEvolvingGrade=scalar(maxGrade),replace_attempts=attempts,
++            status=gsTotal~=nil and 'ok' or (itemType and (ts=='ok' and 'unknown' or ts) or (id==0 and 'empty' or st))})
+         if evolve then
+             local data=compact(evolve,{left=150},0)
+             local row={kind='evolving',snapshot=snapshotId,slot=i,item_type=scalar(id),
+@@ -472,6 +504,21 @@
+         for i=1,19 do gear(i) end
+         for i in pairs(labels) do if i<1 or i>19 then gear(i) end end
+     else put({kind='gear',snapshot=snapshotId,status='no_api'}) end
++    local current=revision==equipmentRevision and enchantRevision==enchant.revision and not enchant.open
++    if current then
++        for i,details in pairs(nextGear) do
++            equipmentProgress(i,details,progressBySlot[i])
++            if details.progress and next(details.progress) then
++                progressBySlot[i]=details
++            elseif progressBySlot[i] and progressBySlot[i].item_type~=details.item_type then
++                progressBySlot[i]=nil
++            end
++        end
++        for i,item in pairs(gearState) do
++            if item.id_status=='ok' and item.item_type==0 then progressBySlot[i]=nil end
++        end
++        gearDetails=nextGear
++    end
+     local main,off=gearState[slots.MAINHAND or 16],gearState[slots.OFFHAND or 17]
+     profileComplete=main and off and main.equipped and off.equipped and main.tooltip_hash~=nil and off.tooltip_hash~=nil or false
+     profileGear=gearState
+@@ -488,13 +535,13 @@
+         end
+     end
+     loadout=nil
+-    if complete and gs and gs>=0 and revision==equipmentRevision then
++    if complete and gs and gs>=0 and current then
+         local signature=json({gs=gs,slots=pieces})
+         loadout={player=s.player,gs=gs,hash=hash(signature)..hash(signature:reverse())}
+     end
+     if why=='profile_changed' and not profileComplete then why='profile_changed_incomplete' end
+     put({kind='profile',snapshot=snapshotId,reason=why,state=s,callbacks=callbacks,gear=gearState,gear_complete=profileComplete,
+-        gs=gs,hp=s.hp,max_hp=s.max_hp,unavailable=unavailable})
++        gs=gs,hp=s.hp,max_hp=s.max_hp,unavailable=unavailable,awakening_open=enchant.open})
+     for _,row in ipairs(evolving) do coroutine.yield(); put(row) end
+     for _,who in ipairs({'player','target'}) do
+         for _,what in ipairs({'Buff','DeBuff'}) do
+@@ -510,7 +557,7 @@
+     profileJob={player=s.player,thread=coroutine.create(function() snapshot(s,why) end)}
+ end
+ local manualFile='ArcheRage_CombatAnalyst.settings'
+-local manualFields={'scenario','heir_level','epherund','branch_points','labor','gold','hotkey_action','hotkey_button','hotkey_option','hotkey_arg'}
++local manualFields={'scenario','material_source','awakening_slot','heir_level','epherund','branch_points','labor','gold','hotkey_action','hotkey_button','hotkey_option','hotkey_arg'}
+ local function manualText(values)
+     local lines={}
+     for _,field in ipairs(manualFields) do lines[#lines+1]=field..'='..(values[field] or '') end
+@@ -543,6 +590,464 @@
+     end
+     manual=nextValues
+     return storage
++end
++local knownMaterials={
++    [45729]={'hiram_awakening_scroll','hiram_scroll',true},
++    [45732]={'hiram_restoration_scroll','hiram_scroll',true},
++    [45908]={'warlock_scroll','warlock_scroll',true},
++    [47052]={'sealed_light_essence','sealed_essence'},
++    [46023]={'sealed_light_essence','sealed_essence'},
++    [47674]={'sealed_essence','sealed_essence'},
++    [47074]={'sealed_devotion_essence','sealed_essence'},
++}
++local function lowerRussian(text)
++    return text:gsub('[A-Z]',string.lower):gsub('([\208\209])([\128-\191])',function(a,b)
++        local lead,byte=a:byte(),b:byte()
++        if lead==208 and byte==129 then return string.char(209,145) end
++        if lead==208 and byte>=144 and byte<=159 then return string.char(208,byte+32) end
++        if lead==208 and byte>=160 and byte<=175 then return string.char(209,byte-32) end
++        return a..b
++    end)
++end
++local function materialGroup(id,name)
++    local known=knownMaterials[id]
++    if known then return known[1],known[2],known[3],'item_type' end
++    local text=lowerRussian(name or '')
++    local function has(word) return text:find(word,1,true)~=nil end
++    local legacy
++    if has('свиток') and has('чернокнижник') then legacy='warlock_scroll'
++    elseif has('свиток') and has('рамиан') then legacy='hiram_scroll'
++    elseif has('запечатан') and has('эссенци') then legacy='sealed_essence' end
++    if has('зачарован') and has('свиток') then
++        return 'enchanted_scroll',legacy,true,'name'
++    elseif has('эссенци') and not has('запечатан') then
++        return 'unsealed_essence',legacy,false,'name'
++    elseif has('эфен') and has('куб') then
++        if has('бронник') then return 'efen_armor_cube',legacy,false,'name' end
++        if has('оружейник') then return 'efen_weapon_cube',legacy,false,'name' end
++    elseif has('гравиров') then
++        return 'engraving',legacy,false,'name'
++    end
++    return 'other',legacy,legacy=='hiram_scroll' or legacy=='warlock_scroll','unclassified'
++end
++local bag={revision=0}
++local bagReasons={'awakening_result','awakening_enter','awakening_leave','manual','audit','bag_update','automatic'}
++local function requestBag(reason,delay)
++    local request=bag.request or {reasons={},due=0}
++    request.reasons[reason]=true
++    request.due=math.max(request.due,clock+(delay or 0))
++    bag.request=request
++    return request
++end
++local function recordBagUpdate()
++    bag.revision=bag.revision+1
++    local request=requestBag('bag_update',200)
++    if request.updates then
++        request.mixed=request.mixed or request.source~=manual.material_source
++        request.updates=request.updates+1
++    else
++        request.source,request.firstUpdate,request.updates=manual.material_source,clock,1
++    end
++    request.lastUpdate=clock
++end
++local function restoreBagRequest(old)
++    local new=bag.request
++    if not new then bag.request=old; return end
++    for reason in pairs(old.reasons) do new.reasons[reason]=true end
++    if old.updates and new.updates then
++        new.mixed=new.mixed or old.mixed or new.source~=old.source
++        new.updates=new.updates+old.updates
++        new.firstUpdate=old.firstUpdate
++    elseif old.updates then
++        new.source,new.firstUpdate,new.lastUpdate,new.updates,new.mixed=
++            old.source,old.firstUpdate,old.lastUpdate,old.updates,old.mixed
++    end
++end
++local function bagCount(value,limit)
++    local n=tonumber(value)
++    if n and n>=0 and n<=limit and n==math.floor(n) then return n end
++end
++local function readBag()
++    local capStatus,value=scheduledRead('X2Bag','Capacity')
++    local cap=bagCount(value,500)
++    local result={status=capStatus,slots=cap,items={},errors=0,unknown=0,occupied=0}
++    if capStatus~='ok' then return result end
++    if not cap or cap==0 then result.status='unexpected_capacity'; return result end
++    local countStatus,count=scheduledRead('X2Bag','CountItems')
++    count=bagCount(count,cap)
++    local function scan(format)
++        local snapshot={slots=cap,items={},occupied=0,errors=0,unknown=0,signature=format}
++        for i=1,cap do
++            local status,info
++            if format=='bag_slot' then status,info=scheduledRead('X2Bag','GetBagItemInfo',1,i)
++            else status,info=scheduledRead('X2Bag','GetBagItemInfo',i) end
++            if status=='no_api' or status=='no_method' then snapshot.status=status; return snapshot end
++            if status=='ok' and type(info)=='table' and tonumber(info.itemType)==0 then
++                -- Some clients return an empty slot table.
++            elseif status=='ok' and type(info)=='table' then
++                snapshot.occupied=snapshot.occupied+1
++                local id=knownId(tonumber(info.itemType))
++                local qty=bagCount(info.stackCount,2147483647)
++                if not qty or qty==0 then qty=bagCount(info.stack,2147483647) end
++                if id and (not qty or qty==0) then
++                    local state,stack=scheduledRead('X2Bag','ItemStack',i)
++                    if state=='ok' then qty=bagCount(stack,2147483647) end
++                end
++                if id and qty and qty>0 then
++                    local item=snapshot.items[id]
++                    if not item then
++                        local name=utf8Prefix(info.name,128)
++                        local group,legacy,scroll,classified=materialGroup(id,name)
++                        item={item_type=id,name=name,group=group,legacy_group=legacy,group_key=group..':'..id,
++                            classification=classified,awakening_scroll=scroll or nil,count=0}
++                        snapshot.items[id]=item
++                    end
++                    item.count=item.count+qty
++                else
++                    snapshot.unknown=snapshot.unknown+1
++                end
++            elseif status~='nil' then
++                snapshot.errors=snapshot.errors+1
++            end
++        end
++        return snapshot
++    end
++    local preferred=bag.signature or 'bag_slot'
++    result=scan(preferred)
++    if result.status then return result end
++    if result.errors>0 or result.unknown>0 or (count and result.occupied~=count) then
++        local alternate=scan(preferred=='bag_slot' and 'slot' or 'bag_slot')
++        if not alternate.status and alternate.errors==0 and alternate.unknown==0 and alternate.occupied==count then
++            result=alternate
++        end
++    end
++    local endStatus,endCount=scheduledRead('X2Bag','CountItems')
++    endCount=bagCount(endCount,cap)
++    result.count_status=countStatus~='ok' and countStatus or endStatus
++    result.status=(count~=nil and endCount==count and result.occupied==count and
++        result.errors==0 and result.unknown==0) and 'ok' or 'partial'
++    return result
++end
++local function materialChanges(before,after,scrollsOnly)
++    local ids,found={},{}
++    for id in pairs(before) do ids[#ids+1]=id; found[id]=true end
++    for id in pairs(after) do if not found[id] then ids[#ids+1]=id end end
++    table.sort(ids)
++    local changes={}
++    for _,id in ipairs(ids) do
++        local first,last=before[id],after[id]
++        local item=last or first
++        local old,new=first and first.count or 0,last and last.count or 0
++        if old~=new and (not scrollsOnly or item.awakening_scroll) then
++            changes[#changes+1]={item_type=id,name=item.name,group=item.group,group_key=item.group_key,
++                before=old,after=new,delta=new-old}
++        end
++    end
++    return changes
++end
++local function putMaterialLog(request,snapshot,row)
++    row.kind='material_log'
++    row.source=not request.mixed and request.source or jsonNull
++    row.source_status=request.mixed and 'mixed' or (request.source and 'ok' or 'unset')
++    row.first_bag_update_ms=math.floor(request.firstUpdate)
++    row.bag_update_ms=math.floor(request.lastUpdate)
++    row.bag_updates=request.updates
++    row.material_snapshot=snapshot
++    put(row)
++end
++local function publishMaterials(job,current)
++    local request,previous=job.request,bag.baseline
++    local reasons={}
++    for _,reason in ipairs(bagReasons) do
++        if request.reasons[reason] then reasons[#reasons+1]=reason end
++    end
++    local totals,ids={},{}
++    for id,item in pairs(current.items) do
++        ids[#ids+1]=id
++        if item.legacy_group then totals[item.legacy_group]=(totals[item.legacy_group] or 0)+item.count end
++    end
++    table.sort(ids)
++    local complete=current.status=='ok'
++    local changes=complete and previous and materialChanges(previous.items,current.items) or nil
++    if complete then
++        current.revision=job.revision
++        current.observed_ms=math.floor(clock)
++        bag.baseline,bag.signature=current,current.signature
++    end
++    local full=reasons[1]~='bag_update' or not previous
++    if full or not complete or (changes and #changes>0) then
++        current.snapshot=put({kind='materials',reason=reasons[1],reasons=setmetatable(reasons,jsonArray),
++            awakening_open=job.awakeningOpen,status=current.status,slots=current.slots,occupied=current.occupied,
++            errors=current.errors,unknown=current.unknown,totals=totals,counts_complete=complete,count_status=current.count_status,
++            items_complete=full and complete,items_expected=full and #ids or nil,
++            previous_material_snapshot=previous and previous.snapshot})
++        if current.snapshot then
++            for index,id in ipairs(ids) do
++                local item=current.items[id]
++                local old=previous and previous.items[id]
++                if full or not old or old.count~=item.count or old.name~=item.name then
++                    local row={kind='material_item',reason=reasons[1],material_snapshot=current.snapshot}
++                    for field,value in pairs(item) do row[field]=value end
++                    put(row)
++                end
++                if index%4==0 then coroutine.yield() end
++            end
++        end
++    elseif complete and previous then
++        current.snapshot=previous.snapshot
++    end
++    if request.updates then
++        if not changes then
++            putMaterialLog(request,current.snapshot,{status=complete and 'baseline_missing' or current.status})
++        else
++            for i,row in ipairs(changes) do
++                row.status='ok'
++                putMaterialLog(request,current.snapshot,row)
++                if i%4==0 then coroutine.yield() end
++            end
++        end
++    end
++    job.ledgerDone=true
++end
++local function enchantArgs(...)
++    local raw,n={},select('#',...)
++    local limited=n>16
++    for i=1,math.min(n,16) do
++        local value=select(i,...)
++        if type(value)=='string' then
++            raw[tostring(i)]=utf8Prefix(value,48)
++            limited=limited or raw[tostring(i)]~=value
++        else
++            raw[tostring(i)]=scalar(value)
++            if value~=nil and type(value)~='number' and type(value)~='boolean' then limited=true end
++        end
++    end
++    return raw,n,limited
++end
++local function awakeningRow(attempt)
++    return {kind='awakening_attempt',result_index=attempt.index,observed_ms=attempt.ms,raw=attempt.raw,
++        argc=attempt.argc,raw_limited=attempt.limited or nil,interpreted=false,result_status='unknown',
++        result=jsonNull,awakening_open=attempt.window~=nil,source=attempt.source or jsonNull,
++        mode_raw=attempt.mode,gs_before=attempt.gsBefore,gs_at_result=attempt.gs}
++end
++local function awakeningSlot(attempt)
++    local slot=attempt.slot
++    local before=attempt.gear
++    if slot then return slot,'manual' end
++    local candidate
++    local revision=equipmentRevision
++    for i,item in pairs(before) do
++        local status,id=scheduledRead('X2Equipment','GetEquippedItemType',i)
++        if status=='ok' and type(id)=='number' and id~=item.item_type then
++            if candidate then return nil,'ambiguous' end
++            candidate=i
++        end
++    end
++    if revision~=equipmentRevision then return nil,'equipment_changed' end
++    if candidate then return candidate,'candidate' end
++    return nil,'unknown'
++end
++local function finishAwakening(attempt,current,gsAfter,openAfter,coalesced)
++    local row=awakeningRow(attempt)
++    row.status='uninterpreted'
++    row.gs_after=gsAfter
++    row.awakening_open_after=openAfter
++    row.material_snapshot=current.snapshot
++    local slot,state=awakeningSlot(attempt)
++    row.slot,row.item_status=slot,state
++    if slot then
++        local before=attempt.gear[slot]
++        local st,after=scheduledRead('X2Equipment','GetEquippedItemTooltipInfo',slot,false)
++        after=type(after)=='table' and after or {}
++        row.item_type=before and before.item_type or knownId(after.itemType)
++        row.name=before and before.name or utf8Prefix(after.name,128)
++        row.slot_gs_before=before and before.gs
++        row.slot_gs_after=type(after.gearScore)=='table' and tonumber(after.gearScore.total) or nil
++        row.item_read_status=st
++        if row.item_type then
++            local key=attempt.player..':'..slot..':'..row.item_type
++            enchant.attempts[key]=(enchant.attempts[key] or 0)+1
++            row.attempt_number=enchant.attempts[key]
++        end
++    end
++    local deltas
++    if coalesced then row.scroll_status='coalesced'
++    elseif not attempt.bagBefore then row.scroll_status='baseline_missing'
++    elseif current.status~='ok' then row.scroll_status=current.status
++    else
++        deltas=materialChanges(attempt.bagBefore.items,current.items,true)
++        row.scroll_status='observed_delta'
++        row.scroll_types_changed=#deltas
++        if #deltas<=3 then row.scroll_changes=setmetatable(deltas,jsonArray) end
++    end
++    if #json(row)>10500 then
++        row.mode_raw=nil
++        row.mode_in_aux=true
++    end
++    if #json(row)>10500 then row.scroll_changes=nil end
++    if put(row) then attempt.emitted=true end
++    if deltas and not row.scroll_changes then
++        for i,delta in ipairs(deltas) do
++            delta.kind,delta.result_index='awakening_scroll_delta',attempt.index
++            put(delta)
++            if i%4==0 then coroutine.yield() end
++        end
++    end
++end
++local function enchantEvent(event,...)
++    local raw,n,limited=enchantArgs(...)
++    local player=unit('UnitName','player')
++    local window=enchant.window
++    if event=='ENTER_ENCHANT_ITEM_MODE' or event=='SWITCH_ENCHANT_ITEM_MODE' then
++        enchant.revision=(enchant.revision or 0)+1
++        if not window then
++            local before=bag.player==player and bag.baseline
++            window={player=player,gear=snapshotPlayer==player and gearDetails or {},gs=unit('UnitGearScore','player',false),
++                revision=bag.revision,bagBefore=before and before.revision==bag.revision and before or nil}
++            enchant.window=window
++        end
++        window.mode=raw
++        enchant.open=true
++        requestBag('awakening_enter',0)
++    elseif event=='LEAVE_ENCHANT_ITEM_MODE' then
++        enchant.revision=(enchant.revision or 0)+1
++        enchant.open,enchant.window=false,nil
++        dirtyAt=clock+250
++        requestBag('awakening_leave',200)
++    else
++        enchant.nextResult=enchant.nextResult+1
++        local slot=bagCount(manual.awakening_slot,500)
++        if slot==0 then slot=nil end
++        local attempt={index=enchant.nextResult,ms=math.floor(clock),player=player or '',raw=raw,argc=n,limited=limited,
++            source=manual.material_source,window=window,mode=window and window.mode,
++            gs=unit('UnitGearScore','player',false),gsBefore=window and window.gs,
++            gear=window and window.gear or (snapshotPlayer==player and gearDetails or {}),
++            slot=slot,bagBefore=window and window.bagBefore}
++        if #enchant.pending>=32 then
++            local row=awakeningRow(attempt)
++            row.status='queue_limit'
++            put(row)
++        else
++            enchant.pending[#enchant.pending+1]=attempt
++        end
++        if window then window.bagBefore=nil end
++        bag.revision=bag.revision+1
++        dirtyAt=clock+250
++        requestBag('awakening_result',250)
++    end
++    put({kind='aux',event=event,fight=active and active.id,observed_ms=math.floor(clock),argc=n,args=raw,
++        limited=limited or nil,awakening_open=enchant.open})
++end
++local function stopBag(status)
++    if bag.request and bag.request.updates then putMaterialLog(bag.request,nil,{status=status}) end
++    if bag.job and bag.job.request.updates and not bag.job.ledgerDone then
++        putMaterialLog(bag.job.request,nil,{status=status})
++    end
++    for _,list in ipairs({enchant.pending,bag.job and bag.job.attempts or {}}) do
++        for _,attempt in ipairs(list) do
++            if not attempt.emitted then
++                local row=awakeningRow(attempt)
++                row.status=status
++                put(row)
++            end
++        end
++    end
++    bag.player,bag.baseline,bag.signature,bag.job,bag.request=nil,nil,nil,nil,nil
++    enchant.window,enchant.open,enchant.pending=nil,false,{}
++end
++local function stepBag(player)
++    if bag.player~=player then
++        if bag.player then stopBag('character_changed') end
++        bag.player=player
++        if player then requestBag('automatic') end
++    end
++    if not player then return end
++    if bag.job and not bag.job.frozen and bag.job.revision~=bag.revision then
++        restoreBagRequest(bag.job.request)
++        bag.job=nil
++    end
++    if not bag.job and bag.request and clock>=bag.request.due then
++        local job={request=bag.request,revision=bag.revision,awakeningOpen=enchant.open}
++        bag.job,bag.request=job,nil
++        job.thread=coroutine.create(function()
++            local current=readBag()
++            job.frozen=true
++            job.attempts,enchant.pending=enchant.pending,{}
++            local window=enchant.window
++            local gsAfter=#job.attempts>0 and unit('UnitGearScore','player',false) or nil
++            local openAfter=enchant.open
++            if current.status=='ok' and window then
++                local last=job.attempts[#job.attempts]
++                if (last and last.window==window) or
++                    (not window.bagBefore and window.revision==job.revision and job.request.reasons.awakening_enter) then
++                    window.bagBefore=current
++                    if gsAfter then window.gs=gsAfter end
++                end
++            end
++            publishMaterials(job,current)
++            for _,attempt in ipairs(job.attempts) do
++                finishAwakening(attempt,current,gsAfter,openAfter,#job.attempts>1)
++            end
++        end)
++    end
++    if bag.job then
++        local ok=coroutine.resume(bag.job.thread)
++        if not ok then
++            put({kind='materials',status='scan_failed'})
++            if bag.job.request.updates and not bag.job.ledgerDone then
++                putMaterialLog(bag.job.request,nil,{status='scan_failed'})
++            end
++            for _,attempt in ipairs(bag.job.attempts or {}) do
++                local row=awakeningRow(attempt)
++                row.status='scan_failed'
++                put(row)
++            end
++        end
++        if not ok or coroutine.status(bag.job.thread)=='dead' then bag.job=nil end
++    end
++end
++-- Quest IDs observed in the 0.3.3 client audit.
++local knownQuests={11196,8000154,8000214,8000215,9000388,9000389,9009,9077,9115,9173,9174,9175,9176,
++    9178,9179,9180,9181,9182,9183,9185,9186,9187,9188,9189,9190,9191,9192,9193,9194,9195,9212,9213,9235}
++local function auditQuests(run)
++    local st,count=scheduledRead('X2Quest','GetActiveQuestListCount')
++    if st=='no_api' then
++        put({kind='api_audit',stage='quest',run=run,status=st})
++        return
++    end
++    local known,seen,ids={},{},{}
++    for _,id in ipairs(knownQuests) do
++        known[id],seen[id]=true,true
++        ids[#ids+1]=id
++    end
++    for i=1,math.min(bagCount(count,2147483647) or 0,128) do
++        local _,id=scheduledRead('X2Quest','GetActiveQuestType',i)
++        if knownId(id) and not seen[id] then
++            seen[id]=true
++            ids[#ids+1]=id
++        end
++    end
++    for _,id in ipairs(ids) do
++        local titleStatus,title=scheduledRead('X2Quest','GetQuestContextMainTitle',id)
++        local _,category=scheduledRead('X2Quest','GetQuestCategoryNameByQuestType',id)
++        local region=lowerRussian((type(title)=='string' and title or '')..' '..(type(category)=='string' and category or ''))
++        if known[id] or region:find('ирами',1,true) or region:find('рамия',1,true) then
++            local completedStatus,completed=scheduledRead('X2Quest','IsCompleted',id)
++            local todayStatus,today=scheduledRead('X2Quest','IsTodayQuest',id)
++            local rewardStatus,rewards=scheduledRead('X2Quest','GetQuestContextRewardItemAllCount',id)
++            rewards=bagCount(rewards,2147483647)
++            if rewardStatus=='ok' and rewards==nil then rewardStatus='unexpected_type' end
++            put({kind='quest',run=run,quest_id=id,title=utf8Prefix(title,256),title_status=titleStatus,
++                category=utf8Prefix(category,128),completed=scalar(completed),completed_status=completedStatus,
++                today=scalar(today),today_status=todayStatus,reward_status=rewardStatus,selectable_status='unavailable'})
++            for index=1,math.min(rewards or 0,32) do
++                local nameStatus,name=scheduledRead('X2Quest','GetQuestContextRewardItemName',id,index)
++                local countStatus,amount=scheduledRead('X2Quest','GetQuestContextRewardItemCount',id,index)
++                put({kind='quest_reward',run=run,quest_id=id,index=index,selectable=false,limited=rewards>32,
++                    name=utf8Prefix(name,256),name_status=nameStatus,count=scalar(amount),count_status=countStatus})
++            end
++        end
++    end
+ end
+ local function skill(id,name)
+     if type(id)~='number' or id<=0 or id~=math.floor(id) or id>2147483647 or seenSkills[id] or skillCount>=64 then return end
+@@ -930,11 +1435,12 @@
+         damageWindow={rows={},head1=1,head3=1,tail=0,sum1=0,sum3=0,peak1=0,peak3=0},
+         catalog=skillIndex and skillIndex.player==player and not dirtyAt and skillIndex or nil}
+     local r={kind='start',fight=active.id,player=player,reason=why,gs=unit('UnitGearScore','player',false),level=unit('UnitLevel','player')}
+-    if loadout and loadout.player==player and loadout.gs==r.gs then active.loadoutHash=loadout.hash end
++    if loadout and loadout.player==player and loadout.gs==r.gs and not enchant.open then active.loadoutHash=loadout.hash end
+     active.startGs=r.gs
+     r.scenario=active.scenario or jsonNull
+     r.loadout_hash=active.loadoutHash or jsonNull
+     r.loadout_status=active.loadoutHash and 'ok' or 'unavailable'
++    r.awakening_open=enchant.open
+     if previous then r.prior=previous; r.prior_age_ms=math.floor(clock-lastSample) end
+     r.snapshot=publishedProfile or 0; r.profile_pending=dirtyAt~=nil or profileJob~=nil
+     if snapshotPlayer==player then r.gear,r.gear_complete=profileGear,profileComplete end
+@@ -1224,6 +1730,7 @@
+             put({kind='api_audit',stage='gear_full',run=run,slot=i,status=st,tooltip=t,limited=cut})
+         end
+     end
++    auditQuests(run)
+     put({kind='api_audit',stage='done',run=run,loss=lost})
+     flush()
+ end
+@@ -1261,9 +1768,10 @@
+         if armed and active and clock-lastAura>=500 then
+             lastAura=clock; auras(false)
+         elseif armed and not active and not profileJob and s.player and s.player~='' and s.in_combat~=true and
+-            (requestedProfile or (clock>=nextScan and (snapshotPlayer~=s.player or (dirtyAt and clock>=dirtyAt)))) then
++            (requestedProfile or (not enchant.open and clock>=nextScan and (snapshotPlayer~=s.player or (dirtyAt and clock>=dirtyAt)))) then
+             nextScan=clock+5000
+-            scan(s,requestedProfile and 'manual' or (dirtyAt and 'profile_changed' or 'automatic'))
++            scan(s,requestedProfile and (enchant.open and 'manual_awakening_open' or 'manual') or
++                (dirtyAt and 'profile_changed' or 'automatic'))
+             requestedProfile=nil
+         end
+         previous=s
+@@ -1277,10 +1785,14 @@
+         end) end
+     end
+     if armed and active then removableDebuffs(active) end
+-    if not active and (profileJob or auditJob) then
++    if not active and (profileJob or auditJob or
++        (armed and (bag.job or bag.request or (previous and previous.player~=bag.player)))) then
+         local _,inCombat=rawRead('X2Player','PlayerInCombat')
+         if inCombat~=true then
+-            if profileJob and unit('UnitName','player')~=profileJob.player then
++            local player=unit('UnitName','player')
++            if type(player)~='string' or player=='' then player=nil end
++            if armed then stepBag(player) end
++            if profileJob and player~=profileJob.player then
+                 put({kind='profile_error',snapshot=snapshotId,status='character_changed'})
+                 profileJob=nil
+                 snapshotPlayer=nil
+@@ -1299,11 +1811,11 @@
+     if clock-lastFlush>=FLUSH_MS then lastFlush=clock; flush() end
+ end
+ local function init()
+-    for _,id in ipairs({3,13,35}) do
++    for _,id in ipairs({3,5,13,35}) do
+         local ok,result=pcall(function() return ADDON:ImportAPI(id) end)
+         diagnostics['import_'..id]=ok and result~=false
+     end
+-    for _,name in ipairs({'ABILITY','SKILL','ITEM','HOTKEY','EQUIPMENT'}) do
++    for _,name in ipairs({'ABILITY','SKILL','ITEM','HOTKEY','EQUIPMENT','QUEST'}) do
+         local kind=API_TYPE and API_TYPE[name]
+         local id=type(kind)=='table' and kind.id or type(kind)=='number' and kind
+         if id then diagnostics['import_'..name]=pcall(function() ADDON:ImportAPI(id) end) end
+@@ -1365,9 +1877,19 @@
+         end) end)
+         diagnostics[eventName]=eok and eres~=false
+     end
++    for _,name in ipairs({'ENTER_ENCHANT_ITEM_MODE','SWITCH_ENCHANT_ITEM_MODE','LEAVE_ENCHANT_ITEM_MODE','ITEM_ENCHANT_MAGICAL_RESULT','BAG_UPDATE'}) do
++        local eventName=name
++        local bound,result=pcall(function() return UIParent:SetEventHandler(eventName,function(...)
++            if not armed then return end
++            callbacks[eventName]=(callbacks[eventName] or 0)+1
++            if eventName=='BAG_UPDATE' then recordBagUpdate() else enchantEvent(eventName,...) end
++        end) end)
++        diagnostics[eventName]=bound and result~=false
++    end
+     local lok,lres=pcall(function() return UIParent:SetEventHandler('LEAVING_WORLD_STARTED',function()
+         finish('leaving_world')
+         seriesSummary('leaving_world')
++        stopBag('session_ended')
+         flush()
+     end) end)
+     diagnostics.leaving_world=lok and lres~=false
+@@ -1409,14 +1931,17 @@
+             if armed then
+                 finish('manual_pause')
+                 recent,precasts,precastLostAt={}, {}, nil
++                stopBag('paused')
+                 armed=false
+             else
+                 armed=true
++                requestBag('automatic')
+             end
+             pause:SetText(armed and 'Пауза' or 'Продолжить')
+         end)
+         button('ACA_Save','Сохранить',174,function() if active then finish('manual_save') end
+             requestedProfile=true
++            requestBag('manual')
+             put({kind='checkpoint',callbacks=callbacks,snapshot=snapshotId,loss=lost,version=VERSION})
+             flush()
+             if status then status:SetText(lastError and (#queue>0 and 'Сбой записи' or 'Резерв') or 'Запись завершена') end end)
+@@ -1433,12 +1958,13 @@
+                 status:SetText('Аудит только вне боя')
+             elseif not auditJob then
+                 auditJob=coroutine.create(audit)
++                requestBag('audit')
+                 status:SetText('Аудит запланирован')
+             end
+         end,90,150)
+         local manualOK=pcall(function()
+             local editor=frame:CreateChildWidget('editboxmultiline','ACA_ManualFields',0,true)
+-            editor:SetExtent(324,164); editor:AddAnchor('TOPLEFT',frame,8,156)
++            editor:SetExtent(324,192); editor:AddAnchor('TOPLEFT',frame,8,156)
+             editor:SetText(manualText(manual))
+             safe(function() editor:SetMaxTextLength(2048) end)
+             safe(function()
+@@ -1461,12 +1987,12 @@
+                     status:SetText(storage=='file' and 'Поля сохранены' or 'Поля сохранены до выхода')
+                 end
+                 flush()
+-            end,324,150)
++            end,352,150)
+             apply:Show(false)
+             local open=false
+             button('ACA_Manual','Ручные поля',8,function()
+                 open=not open
+-                frame:SetExtent(340,open and 360 or 156)
++                frame:SetExtent(340,open and 388 or 156)
+                 editor:Show(open)
+                 apply:Show(open)
+             end,124,150)
+--- a/README_CombatAnalyst.txt
++++ b/README_CombatAnalyst.txt
+@@ -1,5 +1,5 @@
+ ArcheRage Combat Analyst 0.3.4
+-Контрольная точка блоков A, B и C
++Контрольная точка блоков A–D
+ 
+ УСТАНОВКА
+ Закрой клиент и помести CombatAnalyst.lua и toc.g в Documents\ArcheRage\Addon\ArcheRageCombatAnalyst. Запусти игру и включи аддон. Для отката восстанови CombatAnalyst.lua из CombatAnalyst.lua.0.3.3.bak. Копия содержит исходный промежуточный Lua, который уже был помечен как 0.3.4.
+@@ -13,6 +13,8 @@
+ 
+ РУЧНЫЕ ПОЛЯ И ПРИВЯЗКИ
+ - scenario — метка для следующих боёв, например «Архат x1». Очистка даёт scenario=null. Применённая во время боя метка действует со следующего боя.
++- material_source — метка следующего изменения сумки, например «Награда задания». Пустое поле даёт source=null. Если несколько изменений с разными метками попали в один снимок, журнал укажет source_status=mixed.
++- awakening_slot — необязательный номер слота экипировки для сопоставления попыток пробуждения. Укажи его до уведомления о результате. При пустом поле единственное наблюдаемое изменение слота выводится как кандидат.
+ - heir_level — героический уровень.
+ - epherund — выбранный Эфе'рунд.
+ - branch_points — очки веток в удобном текстовом формате.
+@@ -42,6 +44,11 @@
+ - death_report при подтверждённой смерти игрока содержит до 15 секунд входящих событий, эффектов, лечения и снимков HP. Событие UNIT_DEAD запускает чтение HP. Тот же отчёт формируется, если нулевой HP обнаружит плановый замер. При отсутствии боевых событий ставится status=insufficient. Записи entries разделены на части, limited отмечает обрезку истории.
+ - loadout_hash в start и end основан на хэшах подсказок всех слотов из снимка с учётом пустых слотов и общего GS. Если снимок неполон или за бой изменилась экипировка, состояние видно в loadout_status, а неизвестный хэш записывается как null.
+ - series_summary пишется по кнопке «Итоги серии» и при LEAVING_WORLD_STARTED. Группировка по scenario и loadout_hash. Бои без подтверждённого комплекта и со сменой экипировки учитываются в excluded_loadout_fights. TTK берётся из подтверждённых побед. Среднее DPS и доля критов используют доступные значения. Отдельно указано число боёв и наблюдений для каждого среднего.
++- materials и material_item содержат снимки сумки. Для точных остатков используй item_type или group_key. materials.totals сохраняет старые укрупнённые суммы. Позиции без распознанной категории имеют group=other и название при наличии.
++- material_log содержит before, after и delta по item_type. Опрос идёт вне боя по одному чтению слота за кадр. Быстрые BAG_UPDATE могут объединяться, их количество и время видны в bag_updates и bag_update_ms. При неполном снимке или отсутствии исходных остатков пишется статус без числовой разницы.
++- awakening_attempt содержит сырой результат, режим, GS до и после, наблюдаемые изменения свитков и номер попытки при известном предмете. Нумерация ведётся по персонажу, слоту и item_type. interpreted=false означает, что исход из аргументов события ещё не подтверждён. Для нескольких попыток в одном снимке scroll_status=coalesced, а общая разница остатков доступна в material_log. Большие списки разниц пишутся в awakening_scroll_delta по result_index.
++- synthesis_progress сравнивает percent, minExp и minSectionExp одного типа предмета в том же слоте. gs_by_slot содержит наблюдаемый вклад слота в GS, grade, isMaxEvolvingGrade и replace_attempts. Изменения сырых полей опыта не трактуются как отдельно подтверждённые затраты.
++- Аудит пишет quest и quest_reward для обычных наград. Для выбираемых наград смотри изменения сумки в material_log.
+ 
+ ПРОВЕРКА В КЛИЕНТЕ
+ Вне боя нажми «Сохранить». Проверь ArcheRage_CombatAnalyst.jsonl на записи gear, evolving, socket_item, skill_catalog, synergy_map и skill_state. Повтори сохранение с прежним комплектом и каталогом. Проверь, что новые строки gear и skill_catalog появляются при изменении соответствующих данных. Введи ОР, примени настройку и проверь manual. Задай известное внутреннее имя привязки и проверь hotkey_binding.
+@@ -50,5 +57,7 @@
+ 
+ Задай scenario через «Ручные поля», заверши два боя с одним комплектом и один после смены экипировки. Нажми «Итоги серии» и проверь отдельные строки по каждому loadout_hash. Для сверки TTK сравни нулевой HP цели в sample с kill_ms в target_summary.
+ 
++Для проверки материалов сохрани исходный снимок вне боя, задай material_source и получи или потрать отслеживаемый предмет. Сверь material_log с остатком по его item_type. После пробуждения проверь awakening_attempt и сравни его с материалами до и после. После синтеза дождись профильного снимка или нажми «Сохранить» и проверь synthesis_progress и gs_by_slot.
++
+ СТАТУС СОВМЕСТИМОСТИ
+-В текущей контрольной точке восстановлены входящие сводки клиентского 0.3.3. Обработчики окна пробуждения, кнопка «Боевой отчёт» для Report Bridge и записи материалов, заданий и кошелька ещё отсутствуют. Четыре исходных теста пока падают. Синтаксис Lua 5.1 и тесты блоков A–C прошли локально, в том числе воспроизведение экипировки, боевых событий и замеров HP целей из клиентского JSONL 0.3.3. Блоки D–E и измерение задержек в клиенте остаются впереди.
++Восстановлены входящие сводки, записи материалов, обычных наград и обработчики окна пробуждения. Кнопка «Боевой отчёт» для Report Bridge и wallet ещё отсутствуют. Четыре исходных теста пока падают. Синтаксис Lua 5.1 и тесты блоков A–D прошли локально, в том числе воспроизведение экипировки, боёв, остатков материалов и обычных наград из клиентского JSONL 0.3.3. Блок E и измерение задержек в клиенте остаются впереди.
+--- a/ArcheRage_Addon_Changes.txt
++++ b/ArcheRage_Addon_Changes.txt
+@@ -1,3 +1,10 @@
++ArcheRage Combat Analyst 0.3.4 — блок D
++
++- Восстановлены materials, material_item, quest и quest_reward с прежними полями. Добавлены отдельные остатки по item_type, material_log с пользовательской меткой и аудит обычных наград. Для выбираемых наград используется журнал сумки.
++- Добавлены записи сырых результатов пробуждения, снимки GS и разницы остатков свитков. Несколько результатов одного снимка помечаются coalesced. Добавлены synthesis_progress и gs_by_slot.
++- Локально проверены Lua 5.1 и четырнадцать тестов блоков A–D, включая сверку остатков по ID и обычных наград из клиентского JSONL 0.3.3. Четыре исходных теста ещё падают. toc.g прежний.
++- В клиенте предстоит проверить порядок событий BAG_UPDATE и пробуждения, доступность данных снятого предмета, метку источника и время чтения по кадрам. Интерпретация результатов пробуждения ожидает подтверждённых аргументов. Блок E впереди.
++
+ ArcheRage Combat Analyst 0.3.4 — блок C
+ 
+ - Добавлены DTPS, HPS, пики входящего урона за 1 и 3 секунды, исход боя, времена подтверждённых убийств и групповой TTK. Восстановлены incoming_summary и end.damage_in_by_source. Добавлены incoming_outcome и death_report.
+--- a/test_combat_analyst.py
++++ b/test_combat_analyst.py
+@@ -688,5 +688,230 @@
+         self.assertEqual(end['group_ttk_ms'], max(r['kill_ms'] for r in targets.values()))
+ 
+ 
++class BlockD(unittest.TestCase):
++    setUp = CombatAnalyst.setUp
++    run_lua = CombatAnalyst.run_lua
++
++    def test_material_items_and_consistent_deltas(self):
++        rows = self.run_lua('''
++            local writer=io.open
++            io.open=function(path,mode)
++                if mode=='w' then return {write=function() return true end,close=function() return true end} end
++                return writer(path,mode)
++            end
++            local source='Quest'
++            widgets.ACA_ManualFields.GetText=function() return 'material_source='..source end
++            click('ACA_ManualApply')
++            local bag={
++                {itemType=45729,name='Рамианский свиток пробуждения',stack=10},
++                {itemType=45732,name='Рамианский свиток восстановления',stack=2},
++                {itemType=45908,name='Свиток чернокнижника',stack=5},
++                {itemType=47052,name='Запечатанная эссенция света',stack=7},
++                {itemType=46023,name='Запечатанная эссенция света',stack=9},
++                {itemType=47674,name='Запечатанная эссенция',stack=2},
++                {itemType=47074,name='Запечатанная эссенция преданности',stack=1},
++                {itemType=55000,name='Зачарованный свиток',stack=3},
++                {itemType=55001,name='Эссенция света',stack=1},
++                {itemType=55002,name='Эфенский куб бронника',stack=1},
++                {itemType=55003,name='Эфенский куб оружейника',stack=1},
++                {itemType=55004,name='Гравировка',stack=1},
++                {itemType=55005,name='Неизвестный материал',stack=1},
++                {itemType=45729,name='Рамианский свиток пробуждения',stackCount=2}
++            }
++            local badCount,reads=0,0
++            X2Bag.Capacity=function() return 20 end
++            X2Bag.CountItems=function()
++                local n=badCount
++                for _ in pairs(bag) do n=n+1 end
++                return n
++            end
++            X2Bag.GetBagItemInfo=function(_,container,slot) assert(container==1); reads=reads+1; return bag[slot] end
++            local function frames(n) for _=1,n do tick(16) end end
++            tick(2000)
++            frames(120)
++            inCombat=true
++            local before=reads
++            bag[1].stack=9
++            events.BAG_UPDATE()
++            frames(40)
++            assert(reads==before)
++            inCombat=false
++            frames(7)
++            source='New source'
++            click('ACA_ManualApply')
++            bag[1].stack=8
++            bag[5].stack=12
++            events.BAG_UPDATE()
++            frames(100)
++            badCount=1
++            bag[2].stack=5
++            events.BAG_UPDATE()
++            frames(100)
++            badCount=0
++            events.BAG_UPDATE()
++            frames(100)
++            events.LEAVING_WORLD_STARTED()
++        ''')
++        snapshots = [r for r in rows if r['kind']=='materials']
++        baseline = next(r for r in snapshots if r['status']=='ok')
++        items = {r['item_type']:r for r in rows if r['kind']=='material_item' and r['material_snapshot']==baseline['seq']}
++        self.assertEqual(items[45729]['count'], 12)
++        self.assertNotEqual(items[45729]['group'], items[45732]['group'])
++        self.assertNotEqual(items[47052]['group_key'], items[46023]['group_key'])
++        self.assertEqual([items[i]['group'] for i in range(55000,55006)],
++                         ['enchanted_scroll','unsealed_essence','efen_armor_cube','efen_weapon_cube','engraving','other'])
++        self.assertEqual(items[55005]['name'], 'Неизвестный материал')
++        self.assertEqual(baseline['totals'], {'hiram_scroll':14,'sealed_essence':19,'warlock_scroll':5})
++        logs = [r for r in rows if r['kind']=='material_log']
++        mixed = {r['item_type']:r for r in logs if r.get('source_status')=='mixed'}
++        self.assertEqual({i:r['delta'] for i,r in mixed.items()}, {45729:-2,46023:3})
++        self.assertTrue(all(r['source'] is None and r['bag_updates']==2 for r in mixed.values()))
++        self.assertTrue(any(r['status']=='partial' and 'delta' not in r for r in logs))
++        recovered = next(r for r in logs if r.get('item_type')==45732)
++        self.assertEqual((recovered['before'],recovered['after'],recovered['source']), (2,5,'New source'))
++
++    def test_awakening_attempts_synthesis_and_slot_score(self):
++        rows = self.run_lua('''
++            local writer=io.open
++            io.open=function(path,mode)
++                if mode=='w' then return {write=function() return true end,close=function() return true end} end
++                return writer(path,mode)
++            end
++            widgets.ACA_ManualFields.GetText=function() return 'awakening_slot=16\\nmaterial_source=Bench' end
++            click('ACA_ManualApply')
++            local count,percent,score,gs=10,10,200,6170
++            X2Bag.Capacity=function() return 3 end
++            X2Bag.CountItems=function() return 1 end
++            X2Bag.GetBagItemInfo=function(_,container,i)
++                if container==1 and i==1 then return {itemType=45729,name='Scroll',stack=count} end
++            end
++            X2Unit.UnitGearScore=function() return gs end
++            local tooltip=X2Equipment.GetEquippedItemTooltipInfo
++            X2Equipment.GetEquippedItemTooltipInfo=function(self,i)
++                local item=tooltip(self,i)
++                if i==16 then
++                    item.name='Blade'
++                    item.gearScore={total=score}
++                    item.grade='Rare'
++                    item.isMaxEvolvingGrade=false
++                    item.evolvingInfo.percent=percent
++                    item.evolvingInfo.minSectionExp=200+percent
++                    item.evolvingInfo.minExp=120-percent
++                    item.evolvingInfo.evolveChance=5
++                end
++                return item
++            end
++            local function frames(n) for _=1,n do tick(16) end end
++            tick(2000)
++            frames(160)
++            events.ENTER_ENCHANT_ITEM_MODE('opaque mode')
++            frames(60)
++            count,percent,gs,score=7,15,6190,220
++            events.BAG_UPDATE()
++            events.ITEM_ENCHANT_MAGICAL_RESULT('opaque result',2)
++            frames(60)
++            count,percent,gs,score=5,22,6210,240
++            events.ITEM_ENCHANT_MAGICAL_RESULT('opaque result',3)
++            events.BAG_UPDATE()
++            frames(60)
++            events.LEAVE_ENCHANT_ITEM_MODE('opaque mode')
++            events.UNIT_EQUIPMENT_CHANGED()
++            click('ACA_Save')
++            frames(160)
++        ''')
++        attempts = [r for r in rows if r['kind']=='awakening_attempt']
++        self.assertEqual([r['attempt_number'] for r in attempts], [1,2])
++        self.assertEqual([r['raw']['2'] for r in attempts], [2,3])
++        self.assertTrue(all(not r['interpreted'] and r['result'] is None for r in attempts))
++        self.assertEqual([(r['gs_before'],r['gs_after']) for r in attempts], [(6170,6190),(6190,6210)])
++        self.assertEqual([r['scroll_changes'][0]['delta'] for r in attempts], [-3,-2])
++        self.assertEqual((attempts[0]['slot'],attempts[0]['name'],attempts[0]['item_type']), (16,'Blade',1001))
++        progress = next(r for r in rows if r['kind']=='synthesis_progress')
++        self.assertEqual(progress['delta'], {'percent':12,'minExp':-12,'minSectionExp':12})
++        scores = [r for r in rows if r['kind']=='gs_by_slot' and r['slot']==16]
++        self.assertEqual([r['gs'] for r in scores], [200,240])
++        self.assertEqual(scores[1]['replace_attempts'], 5)
++        self.assertFalse(scores[1]['isMaxEvolvingGrade'])
++
++    def test_client_material_and_quest_records_replay_033(self):
++        if not CLIENT_REPORT.is_file():
++            self.skipTest('Client report is unavailable')
++        with CLIENT_REPORT.open(encoding='utf-8-sig') as file:
++            header, *legacy = map(json.loads, file)
++        if header.get('version')!='0.3.3':
++            self.skipTest('Client report is not version 0.3.3')
++        inventory = next(r for r in legacy if r['kind']=='materials' and r['status']=='ok')
++        items = [r for r in legacy if r['kind']=='material_item' and r['material_snapshot']==inventory['seq']]
++        quests = {r['quest_id']:r for r in legacy if r['kind']=='quest'}
++        rewards = {r['quest_id']:{} for r in quests.values()}
++        for r in legacy:
++            if r['kind']=='quest_reward' and not r['selectable']:
++                rewards[r['quest_id']][r['index']]=self.lua.table_from(r)
++        self.lua.globals().clientBag = self.lua.table_from(
++            [self.lua.table_from({'itemType':r['item_type'],'name':r['name'],'stack':r['count']}) for r in items])
++        self.lua.globals().clientQuest = self.lua.table_from({k:self.lua.table_from(v) for k,v in quests.items()})
++        self.lua.globals().clientReward = self.lua.table_from({k:self.lua.table_from(v) for k,v in rewards.items()})
++        rows = self.run_lua('''
++            X2Bag.Capacity=function() return #clientBag+3 end
++            X2Bag.CountItems=function() return #clientBag end
++            X2Bag.GetBagItemInfo=function(_,slot,unexpected)
++                assert(unexpected==nil)
++                return clientBag[slot]
++            end
++            X2Quest.GetActiveQuestListCount=function() return 0 end
++            X2Quest.GetQuestContextMainTitle=function(_,i) return clientQuest[i].title end
++            X2Quest.GetQuestCategoryNameByQuestType=function(_,i) return clientQuest[i].category end
++            X2Quest.IsCompleted=function(_,i) return clientQuest[i].completed end
++            X2Quest.IsTodayQuest=function(_,i) return clientQuest[i].today end
++            X2Quest.GetQuestContextRewardItemAllCount=function(_,i) return #clientReward[i] end
++            X2Quest.GetQuestContextRewardItemName=function(_,i,n) return clientReward[i][n].name end
++            X2Quest.GetQuestContextRewardItemCount=function(_,i,n) return clientReward[i][n].count end
++            X2Quest.GetQuestContextRewardSelectiveItemAllCount=function() forbidden=true end
++            click('ACA_Audit')
++            tick(2000)
++            for _=1,680 do tick(16) end
++            assert(not forbidden)
++        ''')
++        actual_inventory = next(r for r in rows if r['kind']=='materials' and r['status']=='ok')
++        self.assertEqual(actual_inventory['totals'], inventory['totals'])
++        counts = {r['item_type']:r['count'] for r in rows if r['kind']=='material_item'}
++        self.assertEqual(counts, {r['item_type']:r['count'] for r in items})
++        self.assertEqual({r['quest_id'] for r in rows if r['kind']=='quest'}, set(quests))
++        actual_reward = {(r['quest_id'],r['index'],r['name'],r['count']) for r in rows if r['kind']=='quest_reward'}
++        expected = {(r['quest_id'],r['index'],r['name'],r['count']) for r in legacy
++                    if r['kind']=='quest_reward' and not r['selectable']}
++        self.assertEqual(actual_reward, expected)
++
++    def test_coalesced_results_keep_raw_without_scroll_attribution(self):
++        rows = self.run_lua('''
++            local count=10
++            X2Bag.Capacity=function() return 2 end
++            X2Bag.CountItems=function() return 1 end
++            X2Bag.GetBagItemInfo=function(_,bag,i)
++                if bag==1 and i==1 then return {itemType=45908,name='Scroll',stack=count} end
++            end
++            tick(2000)
++            for _=1,130 do tick(16) end
++            events.ENTER_ENCHANT_ITEM_MODE('one')
++            events.SWITCH_ENCHANT_ITEM_MODE('two')
++            count=6
++            events.ITEM_ENCHANT_MAGICAL_RESULT('first')
++            events.SWITCH_ENCHANT_ITEM_MODE('three')
++            count=5
++            events.ITEM_ENCHANT_MAGICAL_RESULT('second')
++            events.BAG_UPDATE()
++            events.LEAVE_ENCHANT_ITEM_MODE()
++            for _=1,100 do tick(16) end
++            events.LEAVING_WORLD_STARTED()
++        ''')
++        attempts = [r for r in rows if r['kind']=='awakening_attempt']
++        self.assertEqual([r['raw']['1'] for r in attempts], ['first','second'])
++        self.assertEqual([r['mode_raw']['1'] for r in attempts], ['two','three'])
++        self.assertTrue(all(r['scroll_status']=='coalesced' and 'scroll_changes' not in r for r in attempts))
++        ledger = next(r for r in rows if r['kind']=='material_log' and r.get('item_type')==45908)
++        self.assertEqual(ledger['delta'], -5)
++        self.assertIsNone(ledger['source'])
++
++
+ if __name__=='__main__':
+     unittest.main()

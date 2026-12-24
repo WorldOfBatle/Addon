@@ -1,0 +1,658 @@
+--- a/ArcheRageCombatAnalyst/CombatAnalyst.lua
++++ b/ArcheRageCombatAnalyst/CombatAnalyst.lua
+@@ -13,7 +13,7 @@
+ local unitUnavailable={'UnitAttr','UnitDPSInfo','UnitCriticalInfo','UnitDefensivePower','UnitMagicResistPower',
+     'UnitHeirLevel','UnitClass','UnitRace','UnitGender','UnitExp','UnitMaxExp','UnitAbilityInfo','UnitHeirSkillInfo'}
+ local allowed={
+-    X2Unit='UnitName UnitHealth UnitMaxHealth UnitMana UnitMaxMana UnitGearScore GetUnitId UnitLevel UnitHealthInfo UnitManaInfo UnitInfo UnitModifierInfo GetTargetAbilityTemplates GetCurrentZoneGroup UnitBuff UnitBuffCount UnitBuffTooltip UnitDeBuff UnitDeBuffCount UnitDeBuffTooltip',
++    X2Unit='UnitName UnitHealth UnitMaxHealth UnitMana UnitMaxMana UnitGearScore GetUnitId UnitLevel UnitHealthInfo UnitManaInfo UnitInfo UnitModifierInfo GetTargetAbilityTemplates GetCurrentZoneGroup UnitBuff UnitBuffCount UnitBuffTooltip UnitDeBuff UnitDeBuffCount UnitDeBuffTooltip UnitRemovableDebuffCount UnitRemovableDebuff UnitRemovableDebuffTooltip',
+     X2Player='PlayerInCombat',
+     X2Ability='GetActiveAbility GetAllMyActabilityInfos GetAbilityActiveSkills GetSynergySkills IsActiveAbility',
+     X2Equipment='GetEquippedItemType GetEquippedItemTooltipInfo',
+@@ -66,6 +66,7 @@
+     if t == 'boolean' then return v end
+     if t ~= 'nil' then return '[' .. t .. ' omitted]' end
+ end
++local jsonArray={}
+ local function json(v, depth)
+     depth = depth or 0
+     local t = type(v)
+@@ -74,6 +75,10 @@
+     if t == 'boolean' then return tostring(v) end
+     if t ~= 'table' or depth > 8 then return 'null' end
+     local parts = {}
++    if getmetatable(v)==jsonArray then
++        for i,item in ipairs(v) do parts[i]=json(item,depth+1) end
++        return '['..table.concat(parts,',')..']'
++    end
+     for k, item in pairs(v) do
+         parts[#parts+1] = quote(k) .. ':' .. json(item, depth+1)
+     end
+@@ -204,7 +209,19 @@
+     return text
+ end
+ 
++local function knownId(id)
++    if type(id)=='number' and id>0 and id==math.floor(id) and id<=2147483647 then return id end
++end
++local function nameId(names,name,id)
++    if type(name)~='string' or name=='' or not id then return end
++    names[name]=names[name]==nil and id or (names[name]==id and id or false)
++end
++local skillIndex
+ local recent, effects={},{}
++local function effectKey(id,name)
++    if id then return 'id:'..id end
++    if type(name)=='string' and name~='' then return 'name:'..name end
++end
+ local function observe(who,what,force)
+     local key=who..what
+     local method='Unit'..what
+@@ -220,6 +237,12 @@
+             e=type(e)=='table' and e or {}
+             row.items[i]={name=scalar(t.name or e.name),id=scalar(e.buff_id or e.buffId or e.id or t.buffType),
+                 stack=scalar(t.stack or e.stack),path=scalar(e.path),tooltip=a,detail=d}
++            local item=row.items[i]
++            local key=effectKey(knownId(item.id),item.name)
++            local tracked=active and key and active.effectStats[key]
++            if tracked and type(item.stack)=='number' and item.stack>=0 then
++                tracked.max_stack=math.max(tracked.max_stack or 0,item.stack)
++            end
+         end
+     end
+     local signature=json(row)
+@@ -330,6 +353,14 @@
+         end
+     end
+     local signature=json(catalog)
++    local index={player=player,names={},cooldown={}}
++    for _,row in ipairs(catalog) do
++        nameId(index.names,row.name,row.id)
++        if row.id and type(row.cooldown_ms)=='number' and row.cooldown_ms>=0 then
++            index.cooldown[row.id]=row.cooldown_ms
++        end
++    end
++    skillIndex=index
+     if catalogHash[player]~=signature then
+         local digest=hash(signature)
+         for _,row in ipairs(catalog) do
+@@ -504,6 +535,191 @@
+         cooldown_status=ok,cooldown_first_return=cd})
+ end
+ 
++local MAX_CASTS, MAX_GROUPS, MAX_TARGETS = 200, 128, 128
++local precasts, precastLostAt={},nil
++local function targetKey(dest)
++    if (type(dest)=='string' or type(dest)=='number') and dest~='' and dest~=0 and dest~='0' then
++        return tostring(dest)
++    end
++end
++local function abilityKey(id,name,melee)
++    if melee then return 'melee' end
++    if id then return 'id:'..id end
++    return 'name:'..(name or '')
++end
++local function abilityStats(a,id,name,melee)
++    local key=abilityKey(id,name,melee)
++    local row=a.abilities[key]
++    if not row then
++        if #a.abilityOrder>=MAX_GROUPS then a.abilityLimited=true; return end
++        row={key=key,id=id,name=name,melee=melee,casts=0,hits=0,damage=0,maxHit=0,crits=0,
++            outcomes=0,misses=0,unknown=0,healOut=0,healIn=0,targets={},targetCount=0}
++        a.abilities[key]=row
++        a.abilityOrder[#a.abilityOrder+1]=row
++    end
++    if not row.name or row.name=='' then row.name=name end
++    return row
++end
++local function addTarget(row,key)
++    if key and not row.targets[key] then
++        if row.targetCount>=MAX_TARGETS then row.targetsLimited=true; return end
++        row.targets[key]=true
++        row.targetCount=row.targetCount+1
++    end
++end
++local function recordCast(a,ms,id,name)
++    if a.events<=MAX_FIGHT_EVENTS then nameId(a.skillNames,name,id) end
++    local row=abilityStats(a,id,name,false)
++    if row then row.casts=row.casts+1 end
++    if #a.casts>=MAX_CASTS then a.castsLimited=true; return end
++    a.casts[#a.casts+1]={ms=math.floor(ms-a.begin),id=id,name=name}
++end
++local function recordAura(a,event,id,name,dest,target)
++    local key=effectKey(id,name)
++    if not key then return end
++    local row=a.effectStats[key]
++    if not row then
++        if #a.effectOrder>=MAX_GROUPS then a.effectsLimited=true; return end
++        row={id=id,name=name,applied=0,removed=0,uptime=0,completeIntervals=0,holders={},holderCount=0}
++        a.effectStats[key]=row
++        a.effectOrder[#a.effectOrder+1]=row
++    end
++    if not row.name then row.name=name end
++    if event=='SPELL_AURA_APPLIED' then row.applied=row.applied+1 else row.removed=row.removed+1 end
++    local holder=targetKey(dest)
++    if not holder and target==a.player then holder='player' end
++    if not holder then row.partial=true; return end
++    if event=='SPELL_AURA_APPLIED' then
++        if not row.holders[holder] then
++            if row.holderCount>=MAX_TARGETS then row.partial=true; return end
++            if row.holderCount==0 then row.since=clock end
++            row.holders[holder]=true
++            row.holderCount=row.holderCount+1
++        end
++    elseif row.holders[holder] then
++        row.holders[holder]=nil
++        row.holderCount=row.holderCount-1
++        if row.holderCount==0 then
++            row.uptime=row.uptime+clock-row.since
++            row.completeIntervals=row.completeIntervals+1
++        end
++    else
++        row.partial=true
++    end
++end
++local function resolveId(a,id,name)
++    if id then return id end
++    if not name or name=='' then return end
++    local fightId=a.skillNames[name]
++    local catalogId=a.catalog and a.catalog.names[name]
++    if fightId==false or catalogId==false or (fightId and catalogId and fightId~=catalogId) then return end
++    return fightId or catalogId
++end
++local function combatSummaries(a)
++    local grouped,order={},{}
++    local resolved=0
++    for _,row in ipairs(a.abilityOrder) do
++        local id=resolveId(a,row.id,not row.melee and row.name or nil)
++        if id and not row.id then resolved=resolved+row.unknown end
++        local key=abilityKey(id,row.name,row.melee)
++        local total=grouped[key]
++        if not total then
++            total={key=key,id=id,name=row.melee and 'MELEE' or row.name,casts=0,hits=0,damage=0,maxHit=0,
++                crits=0,outcomes=0,misses=0,resolved=0,healOut=0,healIn=0,targets={},targetCount=0}
++            grouped[key]=total
++            order[#order+1]=total
++        end
++        if (row.id or not total.name) and row.name and not row.melee then total.name=row.name end
++        for _,field in ipairs({'casts','hits','damage','crits','outcomes','misses','healOut','healIn'}) do
++            total[field]=total[field]+row[field]
++        end
++        total.healSeen=total.healSeen or row.healSeen
++        if id and not row.id then total.resolved=total.resolved+row.unknown end
++        total.maxHit=math.max(total.maxHit,row.maxHit)
++        for target in pairs(row.targets) do addTarget(total,target) end
++        if row.targetsLimited then total.targetsLimited=true end
++    end
++    local chunk,lastByAbility={},{}
++    local prior
++    if #a.casts==0 then
++        put({kind='cast_sequence',fight=a.id,first_index=1,entries=setmetatable({},jsonArray),count=0})
++    end
++    for i,cast in ipairs(a.casts) do
++        local id=resolveId(a,cast.id,cast.name)
++        local last=id and lastByAbility[id]
++        chunk[#chunk+1]={ms=cast.ms,ability=utf8Prefix(cast.name,128),ability_id=id,
++            gap_ms=prior and cast.ms-prior or nil,cooldown_ms=id and a.catalog and a.catalog.cooldown[id],
++            same_ability_gap_ms=last and cast.ms-last or nil}
++        if id then lastByAbility[id]=cast.ms end
++        prior=cast.ms
++        if #chunk==8 or i==#a.casts then
++            put({kind='cast_sequence',fight=a.id,first_index=i-#chunk+1,entries=setmetatable(chunk,jsonArray),
++                count=#a.casts,limited=a.castsLimited or nil})
++            chunk={}
++        end
++    end
++    for _,row in ipairs(order) do
++        local name=utf8Prefix(row.name,128)
++        if row.casts>0 or row.hits>0 or row.misses>0 then
++            put({kind='ability_summary',fight=a.id,ability=name,ability_id=row.id,casts=row.casts,
++                hits=row.hits,damage=row.damage,avg_hit=row.hits>0 and row.damage/row.hits or nil,
++                max_hit=row.hits>0 and row.maxHit or nil,crit_hits=row.crits,crit_rate=row.outcomes>0 and row.crits/row.outcomes or nil,
++                crit_outcomes_known=row.outcomes,misses=row.misses,share_pct=a.outgoing>0 and 100*row.damage/a.outgoing or nil,
++                targets_hit=row.targetCount,targets_limited=row.targetsLimited,skill_id_unknown_resolved=row.resolved,
++                cooldown_ms=row.casts>0 and row.id and a.catalog and a.catalog.cooldown[row.id] or nil})
++        end
++        if row.healSeen then
++            put({kind='heal_summary',fight=a.id,ability=name,ability_id=row.id,heal_out=row.healOut,
++                heal_received=row.healIn,overheal_status='unknown'})
++        end
++    end
++    for _,row in ipairs(a.effectOrder) do
++        local partial=row.partial or row.holderCount>0
++        put({kind='effect_summary',fight=a.id,id=row.id,name=utf8Prefix(row.name,128),applied=row.applied,removed=row.removed,
++            uptime_ms=row.completeIntervals>0 and math.floor(row.uptime) or nil,
++            uptime_status=partial and 'partial' or (row.completeIntervals>0 and 'ok' or 'unknown'),max_stack=row.max_stack})
++    end
++    return resolved
++end
++local lastRemovableRead=-1000
++local function removableDebuffs(a)
++    if not a.debuffNext then
++        if clock-lastRemovableRead<1000 then return end
++        lastRemovableRead=clock
++        local state,count=rawRead('X2Unit','UnitRemovableDebuffCount','player')
++        if state=='ok' and (type(count)~='number' or count<0 or count~=math.floor(count) or count==math.huge) then
++            state,count='unexpected_type',nil
++        end
++        local row={kind='removable_debuff',fight=a.id,status=state,count=count,elapsed_ms=math.floor(clock-a.begin),
++            limited=type(count)=='number' and count>16 or nil}
++        local signature=json({state=state,count=count})
++        if signature~=a.debuffStatus then
++            a.debuffStatus=signature
++            put(row)
++        end
++        if state~='ok' or count==0 then a.debuffSeen=nil; return end
++        a.debuffNext,a.debuffCount=1,math.min(16,count)
++        a.debuffSeen=a.debuffSeen or {}
++        for i=a.debuffCount+1,16 do a.debuffSeen[i]=nil end
++        return
++    end
++    local index=a.debuffNext
++    local detailStatus,detail=rawRead('X2Unit','UnitRemovableDebuff','player',index)
++    local tooltipStatus,tooltip=rawRead('X2Unit','UnitRemovableDebuffTooltip','player',index)
++    detail=type(detail)=='table' and detail or {}
++    tooltip=type(tooltip)=='table' and tooltip or {}
++    local id=knownId(detail.buff_id or detail.buffId or detail.id or tooltip.buffType)
++    local row={kind='removable_debuff',fight=a.id,index=index,id=id,
++        name=utf8Prefix(tooltip.name or detail.name,128),status=tooltipStatus,detail_status=detailStatus}
++    local signature=json(row)
++    if a.debuffSeen[index]~=signature then
++        a.debuffSeen[index]=signature
++        row.elapsed_ms=math.floor(clock-a.begin)
++        put(row)
++    end
++    a.debuffNext=index<a.debuffCount and index+1 or nil
++end
++
+ -- Only use numeric health pairs from the same observation.
+ local function health(h,m)
+     if not active or not h or not m or m<=0 or h<0 then return end
+@@ -518,6 +734,9 @@
+     local row={kind='sample',fight=active.id}
+     for k,v in pairs(s) do row[k]=v end
+     health(s.hp,s.max_hp)
++    if s.player==active.player and type(s.mp)=='number' and s.mp>=0 then
++        active.minMp=math.min(active.minMp or s.mp,s.mp)
++    end
+     if s.target_id and s.target_id~=active.focus then
+         active.focus=s.target_id; row.focus_changed=true
+     end
+@@ -527,13 +746,22 @@
+ local function start(player, why)
+     nextFight = nextFight+1
+     active={id=nextFight, player=player, begin=clock, last=clock, outgoing=0, incoming=0, given=0, healing=0, events=0, unparsed=0, dropped=0,
+-        targets={}, distinct=0, gaps=0, max_dt=0, missing=0, unknownIds=0}
++        targets={}, distinct=0, gaps=0, max_dt=0, missing=0, unknownIds=0, abilities={}, abilityOrder={},
++        effectStats={}, effectOrder={}, casts={}, skillNames={},
++        catalog=skillIndex and skillIndex.player==player and not dirtyAt and skillIndex or nil}
+     local r={kind='start',fight=active.id,player=player,reason=why,gs=unit('UnitGearScore','player',false),level=unit('UnitLevel','player')}
+     if previous then r.prior=previous; r.prior_age_ms=math.floor(clock-lastSample) end
+     r.snapshot=publishedProfile or 0; r.profile_pending=dirtyAt~=nil or profileJob~=nil
+     if snapshotPlayer==player then r.gear,r.gear_complete=profileGear,profileComplete end
+     r.hp,r.max_hp,r.version=unit('UnitHealth','player'),unit('UnitMaxHealth','player'),VERSION
+-    put(r); sample(readState())
++    local initial=readState()
++    active.startMp=type(initial.mp)=='number' and initial.mp>=0 and initial.mp or nil
++    put(r); sample(initial)
++    active.castsLimited=precastLostAt and clock-precastLostAt<=10000 or nil
++    for _,cast in ipairs(precasts) do
++        if clock-cast.ms<=10000 and cast.player==player then recordCast(active,cast.ms,cast.id,cast.name) end
++    end
++    precasts,precastLostAt={},nil
+     for _,row in ipairs(recent) do
+         if clock-row.observed_ms<=10000 then row.fight=active.id; row.before_first_hit=true; put(row)
+             if row.kind=='precast' then safe(function() skill(row.ability_id,row.ability) end) end
+@@ -545,7 +773,9 @@
+     if not active then return end
+     local a=active
+     local s=readState(); sample(s)
++    local endMp=s.player==a.player and type(s.mp)=='number' and s.mp>=0 and s.mp or nil
+     local ms=math.max(0, a.last-a.begin)
++    local resolved=combatSummaries(a)
+     for id,t in pairs(a.targets) do
+         put({kind='target_summary',fight=a.id,target_key=id,target=t.name,first_ms=t.first,last_ms=t.last,
+              logged_damage=t.damage,hits=t.hits})
+@@ -554,6 +784,11 @@
+         damage_out=a.outgoing,damage_in=a.incoming,heal_out=a.given,callbacks=callbacks,heal_received=a.healing,min_hp=a.min_hp,
+         min_hp_pct=a.low,min_hp_at_ms=a.low_ms,max_update_ms=a.max_dt,updates_over_150ms=a.gaps,
+         damage_target_keys=a.distinct,damage_without_key=a.missing,skill_id_unknown=a.unknownIds,
++        skill_id_unknown_resolved=resolved,skill_id_unknown_remaining=a.unknownIds-resolved,
++        mana_start=a.startMp,mana_end=endMp,min_mana=a.minMp,
++        mana_net_spent=endMp and a.startMp and a.startMp-endMp or nil,
++        mana_status=a.startMp and endMp and 'ok' or (a.minMp and 'partial' or 'unavailable'),
++        ability_summary_limited=a.abilityLimited,effect_summary_limited=a.effectsLimited,cast_sequence_limited=a.castsLimited,
+         events=a.events,unparsed=a.unparsed,dropped=a.dropped,queue_loss_total=lost,
+         dps=ms>0 and math.floor(a.outgoing*1000/ms+0.5) or nil,final=s})
+     active=nil; flush()
+@@ -582,10 +817,15 @@
+     elseif event=='SPELL_CAST_START' or event=='SPELL_CAST_SUCCESS' then mode='cast'
+     elseif event=='SPELL_AURA_APPLIED' or event=='SPELL_AURA_REMOVED' then mode='aura' end
+     local hit=mode=='damage' or mode=='miss'
++    local name=type(abilityName)=='string' and #abilityName<=4096 and abilityName or nil
++    local spell=type(event)=='string' and event:sub(1,6)=='SPELL_'
++    local id=spell and knownId(abilityId) or nil
+     if not active and not hit then
+         if mode=='cast' and source==player and event=='SPELL_CAST_SUCCESS' then
+             local row={kind='precast',observed_ms=math.floor(clock),ability=scalar(abilityName),ability_id=scalar(abilityId)}
+             recent[#recent+1]=row; if #recent>48 then table.remove(recent,1) end
++            if #precasts>=MAX_CASTS then precastLostAt=table.remove(precasts,1).ms end
++            precasts[#precasts+1]={ms=clock,id=id,name=name,player=player}
+         end
+         local args={}
+         for i=1,math.min(n,64) do args[tostring(i)]=scalar(select(i,...)) end
+@@ -599,6 +839,10 @@
+     end
+     if own and hit then active.last=clock end
+     active.events=active.events+1
++    local damageOutcome
++    if mode=='damage' then
++        if spell then damageOutcome=select(10,...) else damageOutcome=damageType end
++    end
+     if amount and amount==amount and math.abs(amount)<math.huge then
+         amount=math.abs(amount)
+         if mode=='damage' then
+@@ -616,12 +860,15 @@
+         health(hp,mh)
+     end
+     if type(event)=='string' and event:sub(1,6)=='SPELL_' and type(abilityId)=='number' and abilityId>0 then aid=abilityId end
++    if own and spell and (hit or mode=='heal') and active.events<=MAX_FIGHT_EVENTS then
++        nameId(active.skillNames,name,id)
++    end
+     if source==player and target~=player and mode=='damage' and amount and amount>0 then
+         if event=='SPELL_DAMAGE' or event=='SPELL_DOT_DAMAGE' then
+             if not aid then active.unknownIds=active.unknownIds+1 end
+         end
+-        if (type(dest)=='string' or type(dest)=='number') and dest~='' and dest~=0 and dest~='0' then
+-            key=tostring(dest)
++        key=targetKey(dest)
++        if key then
+             local t=active.targets[key]
+             if not t and active.distinct<128 then
+                 t={first=math.floor(clock-active.begin),damage=0,hits=0,name=scalar(target)}
+@@ -631,13 +878,40 @@
+                 t.last=math.floor(clock-active.begin); t.damage=t.damage+amount; t.hits=t.hits+1
+             else active.missing=active.missing+1 end
+         else active.missing=active.missing+1 end
++    end
++    if source==player and ((mode=='damage' and amount) or mode=='miss') then
++        local row=abilityStats(active,id,spell and name or nil,not spell)
++        if row then
++            if mode=='miss' then
++                row.misses=row.misses+1
++            else
++                row.hits,row.damage,row.maxHit=row.hits+1,row.damage+amount,math.max(row.maxHit,amount)
++                if damageOutcome=='CRITICAL' or damageOutcome=='HIT' then
++                    row.outcomes=row.outcomes+1
++                    if damageOutcome=='CRITICAL' then row.crits=row.crits+1 end
++                end
++                if spell and not aid and target~=player and amount>0 then row.unknown=row.unknown+1 end
++                if target~=player then addTarget(row,key or targetKey(dest)) end
++            end
++        end
++    elseif own and mode=='heal' and amount then
++        local row=abilityStats(active,id,name,false)
++        if row then
++            row.healSeen=true
++            if source==player then row.healOut=row.healOut+amount end
++            if target==player then row.healIn=row.healIn+amount end
++        end
++    elseif source==player and event=='SPELL_CAST_SUCCESS' then
++        recordCast(active,clock,id,name)
++    elseif mode=='aura' then
++        recordAura(active,event,id,name,dest,target)
+     end
+     if active.events<=MAX_FIGHT_EVENTS then
+         local raw={}
+         for i=1,math.min(n,64) do raw[tostring(i)]=scalar(select(i,...)) end
+         put({kind='event',fight=active.id,elapsed_ms=math.floor(clock-active.begin),
+             player_hp=hp,player_max_hp=mh,damage_target_key=key,ability_id=aid,argc=n,args=raw,event=scalar(event),source=scalar(source),target=scalar(target),
+-            ability=scalar(abilityName),amount=amount,mode=mode,result=scalar(result),own=own})
++            ability=scalar(abilityName),amount=amount,mode=mode,result=scalar(result),damage_outcome=scalar(damageOutcome),own=own})
+     else active.dropped=active.dropped+1 end
+ end
+ -- 0.3.0: one-shot API audit. Read-only: only lists method names and calls
+@@ -755,6 +1029,7 @@
+             status:SetText(msg)
+         end) end
+     end
++    if armed and active then removableDebuffs(active) end
+     if not active and (profileJob or auditJob) then
+         local _,inCombat=rawRead('X2Player','PlayerInCombat')
+         if inCombat~=true then
+@@ -819,6 +1094,9 @@
+             callbacks[eventName]=(callbacks[eventName] or 0)+1
+             if eventName=='SKILL_LEARNED' or eventName=='HEIR_SKILL_LEARN' then
+                 learning[eventName]=(learning[eventName] or 0)+1
++            end
++            if eventName=='SKILL_LEARNED' or eventName=='HEIR_SKILL_LEARN' or eventName=='ABILITY_CHANGED' then
++                skillIndex=nil
+             end
+             if eventName=='UNIT_EQUIPMENT_CHANGED' or eventName=='ABILITY_CHANGED' or eventName=='SKILL_LEARNED' or eventName=='HEIR_SKILL_LEARN' then
+                 dirtyAt=clock+2000
+@@ -870,7 +1148,13 @@
+         end
+         local pause
+         pause=button('ACA_Pause','Пауза',8,function()
+-            if armed then finish('manual_pause'); recent={}; armed=false else armed=true end
++            if armed then
++                finish('manual_pause')
++                recent,precasts,precastLostAt={}, {}, nil
++                armed=false
++            else
++                armed=true
++            end
+             pause:SetText(armed and 'Пауза' or 'Продолжить')
+         end)
+         button('ACA_Save','Сохранить',174,function() if active then finish('manual_save') end
+--- a/README_CombatAnalyst.txt
++++ b/README_CombatAnalyst.txt
+@@ -1,5 +1,5 @@
+ ArcheRage Combat Analyst 0.3.4
+-Контрольная точка блока A
++Контрольная точка блоков A и B
+ 
+ УСТАНОВКА
+ Закрой клиент и помести CombatAnalyst.lua и toc.g в Documents\ArcheRage\Addon\ArcheRageCombatAnalyst. Запусти игру и включи аддон. Для отката восстанови CombatAnalyst.lua из CombatAnalyst.lua.0.3.3.bak. Копия содержит исходный промежуточный Lua, который уже был помечен как 0.3.4.
+@@ -28,9 +28,17 @@
+ - skill_state содержит статус подсказки, признак активности ветки и счётчики событий изучения. learned заполняется при явном логическом isLearned в подсказке. При остальных ответах status=unknown.
+ - hotkey_binding содержит ответ чтения или статус, например no_selection, no_method или nil. Используются X2Hotkey.GetOptionBinding и GetOptionBindingButton.
+ - profile.unavailable содержит только методы X2Unit, для которых проверка доступа вернула no_method.
++- ability_summary показывает исходящие применения, попадания, промахи, урон и долю урона по умению. crit_rate — доля среди попаданий с известным исходом HIT или CRITICAL, от 0 до 1. targets_hit учитывает цели с идентификатором в событии.
++- cast_sequence содержит до 200 успешных применений игрока за бой, отсортированных по времени. entries — массив, first_index — позиция первой записи части. Отрицательный ms означает применение за 10 секунд до первого удара. gap_ms — интервал от предыдущего применения. same_ability_gap_ms — интервал от предыдущего применения с тем же известным ID. cooldown_ms берётся из каталога, если он доступен.
++- В end исходный skill_id_unknown учитывает события, пришедшие без ID. skill_id_unknown_resolved и skill_id_unknown_remaining показывают, сколько удалось однозначно связать по точному имени с каталогом или событиями боя и сколько осталось без ID. Сырые аргументы event сохраняются.
++- heal_summary группирует исходящее и полученное лечение по умению. overheal_status=unknown означает, что исходный формат события не даёт подтверждённого значения избыточного лечения. Для маны end содержит начальное, конечное и минимальное наблюдённое значения. mana_net_spent показывает разницу между стартом и концом с учётом восстановления.
++- effect_summary содержит число наложений и снятий, максимум стаков при наличии наблюдения и uptime_ms по завершённым интервалам, в которых эффект был хотя бы на одной отслеживаемой цели. При незакрытых или непарных событиях uptime_status=partial.
++- removable_debuff показывает меняющиеся результаты чтения снимаемых дебаффов игрока. Счётчик читается не чаще раза в секунду боя, детали — по одному слоту на кадр, до 16 за опрос. В записи есть elapsed_ms и статус метода.
+ 
+ ПРОВЕРКА В КЛИЕНТЕ
+ Вне боя нажми «Сохранить». Проверь ArcheRage_CombatAnalyst.jsonl на записи gear, evolving, socket_item, skill_catalog, synergy_map и skill_state. Повтори сохранение с прежним комплектом и каталогом. Проверь, что новые строки gear и skill_catalog появляются при изменении соответствующих данных. Введи ОР, примени настройку и проверь manual. Задай известное внутреннее имя привязки и проверь hotkey_binding.
+ 
++В бою примени одно умение несколько раз, используй лечение и дождись снимаемого дебаффа. После боя найди записи одного fight. Сверь исходы в event с ability_summary, интервалы cast_sequence с событиями успешных применений, а лечение и изменения маны — с heal_summary и end.
++
+ СТАТУС СОВМЕСТИМОСТИ
+-В исходном Lua для этой контрольной точки отсутствовали обработчики окна пробуждения, кнопка «Боевой отчёт» для Report Bridge и реализация записей материалов, заданий, кошелька и входящих сводок из клиентского 0.3.3. Проверка полного набора тестов остаётся красной. Синтаксис Lua 5.1 и тесты блока A прошли локально, в том числе воспроизведение данных из клиентского JSONL 0.3.3. Блоки B–E и измерение задержек в клиенте остаются впереди.
++В исходном Lua для этой контрольной точки отсутствовали обработчики окна пробуждения, кнопка «Боевой отчёт» для Report Bridge и реализация записей материалов, заданий, кошелька и входящих сводок из клиентского 0.3.3. Четыре исходных теста пока падают. Синтаксис Lua 5.1 и тесты блоков A и B прошли локально, в том числе воспроизведение данных экипировки и событий боя из клиентского JSONL 0.3.3. Блоки C–E и измерение задержек в клиенте остаются впереди.
+--- a/ArcheRage_Addon_Changes.txt
++++ b/ArcheRage_Addon_Changes.txt
+@@ -1,3 +1,10 @@
++ArcheRage Combat Analyst 0.3.4 — блок B
++
++- Добавлены ability_summary, cast_sequence, heal_summary, effect_summary и removable_debuff. Продолжено использование schema 2, toc.g прежний.
++- В end добавлены счётчики разрешённых и оставшихся неизвестных ID, начальная, конечная и минимальная мана. Сырые event.args сохранены. Видимый исход урона вынесен в event.damage_outcome.
++- Локально проверены Lua 5.1 и шесть тестов блоков A и B, включая повтор клиентских событий 0.3.3 с исходящим уроном, критами, применениями и лечением. Четыре исходных теста по-прежнему падают.
++- В клиенте предстоит проверить опрос снимаемых дебаффов, семантику текущих полей лечения и маны, наблюдение стаков и задержки по кадрам. Поле overheal остаётся неизвестным. Блоки C–E впереди.
++
+ ArcheRage Combat Analyst 0.3.4 — блок A
+ 
+ - Добавлены replace_attempts, maxSocket, socket_item, skill_catalog, synergy_map, skill_state, manual и hotkey_binding. Схема 2. toc.g прежний.
+--- a/test_combat_analyst.py
++++ b/test_combat_analyst.py
+@@ -8,6 +8,8 @@
+ 
+ 
+ ADDON = Path(__file__).resolve().parent / 'ArcheRageCombatAnalyst' / 'CombatAnalyst.lua'
++CLIENT_REPORT = Path(os.environ.get('COMBAT_ANALYST_033_REPORT',
++                                    Path.home() / 'Desktop' / 'AA Addon Reports' / 'Combat Report.jsonl'))
+ 
+ 
+ class CombatAnalyst(unittest.TestCase):
+@@ -308,11 +310,9 @@
+         self.assertTrue(any(r.get('stage')=='done' for r in rows if r['kind']=='api_audit'))
+ 
+     def test_replay_client_report_033(self):
+-        path = Path(os.environ.get('COMBAT_ANALYST_033_REPORT',
+-                                   Path.home() / 'Desktop' / 'AA Addon Reports' / 'Combat Report.jsonl'))
+-        if not path.is_file():
++        if not CLIENT_REPORT.is_file():
+             self.skipTest('Client report is unavailable')
+-        with path.open(encoding='utf-8-sig') as file:
++        with CLIENT_REPORT.open(encoding='utf-8-sig') as file:
+             header, *legacy = map(json.loads, file)
+         if header.get('version')!='0.3.3':
+             self.skipTest('Client report is not version 0.3.3')
+@@ -363,5 +363,144 @@
+             self.assertEqual(event.get(field), old_damage.get(field))
+ 
+ 
++class BlockB(unittest.TestCase):
++    setUp = CombatAnalyst.setUp
++    run_lua = CombatAnalyst.run_lua
++
++    def test_combat_summaries_and_unambiguous_skills(self):
++        rows = self.run_lua('''
++            local names={[10]='Strike',[40]='Duplicate',[41]='Duplicate'}
++            X2Ability.GetAbilityActiveSkills=function(_,branch)
++                return branch==1 and {10,40,41} or {}
++            end
++            X2Ability.GetSynergySkills=function() return {} end
++            X2Skill={Info=function(_,id) return {name=names[id],cooldownTime=4200} end}
++            local mp=100
++            X2Unit.UnitMana=function(_,who) if who=='player' then return mp end end
++            X2Unit.UnitBuffCount=function(_,who) return who=='player' and 1 or 0 end
++            X2Unit.UnitBuffTooltip=function() return {name='Buff',buffType=500,stack=3} end
++            local removable=1
++            local polls=0
++            X2Unit.UnitRemovableDebuffCount=function(_,who)
++                assert(who=='player')
++                polls=polls+1
++                return removable
++            end
++            X2Unit.UnitRemovableDebuff=function(_,who,i) assert(who=='player' and i==1); return {id=501} end
++            X2Unit.UnitRemovableDebuffTooltip=function() return {name='Removable'} end
++            tick(2000)
++            for _=1,180 do tick(16) end
++            assert(polls==0)
++            local combat=events.COMBAT_MSG
++            combat('boss','SPELL_CAST_SUCCESS','Player','Boss',10,'Strike')
++            tick(20)
++            combat('boss','SPELL_DAMAGE','Player','Boss',0,'Strike','PHYSICAL',100,nil,'CRITICAL')
++            combat('boss','SPELL_DOT_DAMAGE','Player','Boss',0,'Late','PHYSICAL',50,nil,'HIT')
++            combat('other','SPELL_DAMAGE','Player','Boss',10,'Strike','PHYSICAL',30,nil,'HIT')
++            combat('boss','SPELL_DAMAGE','Player','Boss',0,'Duplicate','PHYSICAL',20,nil,'HIT')
++            combat('boss','MELEE_DAMAGE','Player','Boss',-10,'HEALTH','CRITICAL')
++            combat('other','SPELL_MISSED','Player','Boss',10,'Strike','PHYSICAL','DODGE')
++            combat('p','SPELL_AURA_APPLIED','Player','Player',500,'Buff')
++            mp=65
++            tick(300)
++            tick(16)
++            combat('boss','SPELL_CAST_START','Player','Boss',10,'Strike')
++            combat('boss','SPELL_CAST_SUCCESS','Player','Boss',10,'Strike')
++            combat('boss','SPELL_CAST_SUCCESS','Boss','Player',10,'Strike')
++            combat('boss','SPELL_CAST_SUCCESS','Player','Boss',20,'Late')
++            combat('p','SPELL_AURA_REMOVED','Player','Player',500,'Buff')
++            combat('p','SPELL_AURA_REMOVED','Player','Player',502,'Earlier')
++            combat('p','SPELL_HEALED','Player','Player',19,'Heal','HOLY',5)
++            combat('p','SPELL_HEALED','Ally','Player',19,'Heal','HOLY',9)
++            combat('ally','SPELL_HEALED','Player','Ally',19,'Heal','HOLY',11)
++            removable=0
++            mp=75
++            tick(990)
++            assert(polls==2)
++            events.LEAVING_WORLD_STARTED()
++        ''')
++        summary = {r['ability']:r for r in rows if r['kind']=='ability_summary'}
++        strike = summary['Strike']
++        self.assertEqual((strike['ability_id'], strike['casts'], strike['hits'], strike['damage']), (10,2,2,130))
++        self.assertEqual((strike['avg_hit'], strike['max_hit'], strike['crit_hits'], strike['crit_rate']), (65,100,1,.5))
++        self.assertEqual((strike['misses'], strike['targets_hit'], strike['cooldown_ms']), (1,2,4200))
++        self.assertAlmostEqual(strike['share_pct'], 100*130/210)
++        self.assertEqual(summary['Late']['ability_id'], 20)
++        self.assertNotIn('ability_id', summary['Duplicate'])
++        self.assertEqual(summary['MELEE']['crit_hits'], 1)
++        casts = next(r for r in rows if r['kind']=='cast_sequence')['entries']
++        self.assertEqual([x['ability'] for x in casts], ['Strike','Strike','Late'])
++        self.assertEqual((casts[0]['ms'], casts[1]['gap_ms'], casts[1]['same_ability_gap_ms']), (-20,336,336))
++        self.assertEqual(casts[1]['cooldown_ms'], 4200)
++        heal = next(r for r in rows if r['kind']=='heal_summary')
++        self.assertEqual((heal['heal_out'], heal['heal_received'], heal['overheal_status']), (16,14,'unknown'))
++        effects = {r['id']:r for r in rows if r['kind']=='effect_summary'}
++        self.assertEqual((effects[500]['applied'], effects[500]['removed'], effects[500]['uptime_ms'],
++                          effects[500]['max_stack']), (1,1,316,3))
++        self.assertEqual(effects[502]['uptime_status'], 'partial')
++        debuffs = [r for r in rows if r['kind']=='removable_debuff']
++        self.assertEqual([r.get('count') for r in debuffs], [1,None,0])
++        self.assertEqual((debuffs[1]['name'], debuffs[1]['id']), ('Removable',501))
++        end = next(r for r in rows if r['kind']=='end')
++        self.assertEqual((end['skill_id_unknown'], end['skill_id_unknown_resolved'], end['skill_id_unknown_remaining']), (3,2,1))
++        self.assertEqual((end['mana_start'], end['mana_end'], end['min_mana'], end['mana_net_spent']), (100,75,65,25))
++        raw = next(r for r in rows if r['kind']=='event' and r.get('amount')==100)
++        self.assertNotIn('ability_id', raw)
++        self.assertEqual((raw['args']['5'], raw['damage_outcome']), (0,'CRITICAL'))
++
++    def test_cast_limit_and_unavailable_debuff_api(self):
++        rows = self.run_lua('''
++            local combat=events.COMBAT_MSG
++            combat('boss','SPELL_DAMAGE','Player','Boss',10,'Strike','PHYSICAL',10,nil,'HIT')
++            for i=1,205 do combat('boss','SPELL_CAST_SUCCESS','Player','Boss',10,'Strike') end
++            tick(16)
++            events.LEAVING_WORLD_STARTED()
++        ''')
++        parts = [r for r in rows if r['kind']=='cast_sequence']
++        self.assertEqual(sum(len(r['entries']) for r in parts), 200)
++        self.assertTrue(all(r['limited'] for r in parts))
++        self.assertEqual(parts[-1]['first_index'], 193)
++        self.assertEqual(next(r for r in rows if r['kind']=='ability_summary')['casts'], 205)
++        self.assertEqual(next(r for r in rows if r['kind']=='removable_debuff')['status'], 'no_method')
++
++    def test_replay_client_fight_033(self):
++        if not CLIENT_REPORT.is_file():
++            self.skipTest('Client report is unavailable')
++        with CLIENT_REPORT.open(encoding='utf-8-sig') as file:
++            header, *legacy = map(json.loads, file)
++        if header.get('version')!='0.3.3':
++            self.skipTest('Client report is not version 0.3.3')
++        fight = next(r for r in legacy if r['kind']=='start')
++        player = fight['player']
++        end = next(r for r in legacy if r['kind']=='end' and r['fight']==fight['fight'])
++        events = [r for r in legacy if r['kind']=='event' and r['fight']==fight['fight'] and
++                  r['elapsed_ms']<end['first_to_last_ms']+10000]
++        self.assertTrue(events)
++        self.lua.globals().clientPlayer = player
++        self.lua.execute("X2Unit.UnitName=function(_,who) return who=='player' and clientPlayer or 'Target' end")
++        previous = 0
++        for event in events:
++            self.lua.globals().eventArgs = self.lua.table_from(
++                {i:event['args'].get(str(i)) for i in range(1, event['argc'] + 1)})
++            self.lua.globals().eventArgc = event['argc']
++            self.lua.globals().eventDelta = event['elapsed_ms'] - previous
++            previous = event['elapsed_ms']
++            self.lua.execute('tick(eventDelta); events.COMBAT_MSG(unpack(eventArgs,1,eventArgc))')
++        rows = self.run_lua('events.LEAVING_WORLD_STARTED()')
++        outgoing = [e for e in events if e.get('source')==player and e['mode']=='damage']
++        casts = [e for e in events if e.get('source')==player and e['event']=='SPELL_CAST_SUCCESS']
++        summary = [r for r in rows if r['kind']=='ability_summary']
++        self.assertTrue(outgoing and casts)
++        self.assertEqual(sum(r['damage'] for r in summary), sum(e['amount'] for e in outgoing))
++        self.assertEqual(sum(r['hits'] for r in summary), len(outgoing))
++        self.assertEqual(sum(r['crit_hits'] for r in summary), sum(
++            e['args'].get('7' if e['event']=='MELEE_DAMAGE' else '10')=='CRITICAL' for e in outgoing))
++        sequence = [c for r in rows if r['kind']=='cast_sequence' for c in r['entries']]
++        self.assertEqual([c['ms'] for c in sequence], [e['elapsed_ms'] for e in casts])
++        heal = [r for r in rows if r['kind']=='heal_summary']
++        self.assertEqual(sum(r['heal_received'] for r in heal),
++                         sum(e['amount'] for e in events if e['mode']=='heal' and e.get('target')==player))
++
++
+ if __name__=='__main__':
+     unittest.main()

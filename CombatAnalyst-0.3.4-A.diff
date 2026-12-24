@@ -1,0 +1,980 @@
+--- a/ArcheRageCombatAnalyst/CombatAnalyst.lua
++++ b/ArcheRageCombatAnalyst/CombatAnalyst.lua
+@@ -1,6 +1,5 @@
+ -- ArcheRage Combat Analyst 0.3.4 | independent, read-only collector
+ local VERSION = '0.3.4'
+-local unpack = unpack or table.unpack
+ local FILE = 'ArcheRage_CombatAnalyst.jsonl'
+ local KEY = 'combat_analyst_recovery_v2'
+ local IDLE_MS, SAMPLE_MS, FLUSH_MS = 10000, 250, 2000
+@@ -11,6 +10,23 @@
+ local probes = 0
+ local queue, lost, recoveryIndex = {}, 0, 0
+ local manual={}
++local unitUnavailable={'UnitAttr','UnitDPSInfo','UnitCriticalInfo','UnitDefensivePower','UnitMagicResistPower',
++    'UnitHeirLevel','UnitClass','UnitRace','UnitGender','UnitExp','UnitMaxExp','UnitAbilityInfo','UnitHeirSkillInfo'}
++local allowed={
++    X2Unit='UnitName UnitHealth UnitMaxHealth UnitMana UnitMaxMana UnitGearScore GetUnitId UnitLevel UnitHealthInfo UnitManaInfo UnitInfo UnitModifierInfo GetTargetAbilityTemplates GetCurrentZoneGroup UnitBuff UnitBuffCount UnitBuffTooltip UnitDeBuff UnitDeBuffCount UnitDeBuffTooltip',
++    X2Player='PlayerInCombat',
++    X2Ability='GetActiveAbility GetAllMyActabilityInfos GetAbilityActiveSkills GetSynergySkills IsActiveAbility',
++    X2Equipment='GetEquippedItemType GetEquippedItemTooltipInfo',
++    X2Skill='Info GetCooldown GetSkillTooltip',
++    X2Item='GetItemInfoByType',
++    X2Hotkey='GetOptionBinding GetOptionBindingButton',
++}
++allowed.X2Unit=allowed.X2Unit..' '..table.concat(unitUnavailable,' ')
++for object,names in pairs(allowed) do
++    local methods={}
++    for name in names:gmatch('%S+') do methods[name]=true end
++    allowed[object]=methods
++end
+ 
+ local diagnostics = {}
+ local function safe(fn)
+@@ -18,9 +34,22 @@
+     if ok then return a end
+     return nil
+ end
+-local function api(obj, name, ...)
+-    local args = {...}
+-    return safe(function() return obj[name](obj, unpack(args)) end)
++local function lookup(object,name)
++    if not (allowed[object] and allowed[object][name]) then return 'not_allowed' end
++    local obj=_G[object]
++    if obj==nil then return 'no_api' end
++    local ok,fn=pcall(function() return obj[name] end)
++    if not ok then return 'error' end
++    if type(fn)~='function' then return 'no_method' end
++    return 'ok',fn,obj
++end
++local function rawRead(object,name,...)
++    local st,fn,obj=lookup(object,name)
++    if st~='ok' then return st end
++    local ok,v,second=pcall(fn,obj,...)
++    if not ok then return 'error' end
++    if v==nil and second==nil then return 'nil' end
++    return 'ok',v,second
+ end
+ -- All writes are confined to the addon's own relative report or own saved-data key.
+ local function quote(s)
+@@ -103,16 +132,18 @@
+     return false
+ end
+ local function unit(method, who, extra)
+-    local v=scalar(api(X2Unit, method, who, extra))
++    local _,value=rawRead('X2Unit',method,who,extra)
++    local v=scalar(value)
+     if method=='UnitHealth' or method=='UnitMaxHealth' or method=='UnitMana' or method=='UnitMaxMana' or method=='UnitGearScore' then return tonumber(v) end
+     return v
+ end
+ local function readState()
++    local _,inCombat=rawRead('X2Player','PlayerInCombat')
+     return {player=unit('UnitName','player'), hp=unit('UnitHealth','player'),
+         max_hp=unit('UnitMaxHealth','player'), mp=unit('UnitMana','player'),
+         max_mp=unit('UnitMaxMana','player'), target=unit('UnitName','target'),
+         target_id=unit('GetUnitId','target'), target_hp=unit('UnitHealth','target'),
+-        target_max_hp=unit('UnitMaxHealth','target'), in_combat=scalar(api(X2Player,'PlayerInCombat'))}
++        target_max_hp=unit('UnitMaxHealth','target'), in_combat=scalar(inCombat)}
+ end
+ -- Read-only allowlist. No calls to functions listed as unavailable.
+ local function compact(v,b,depth)
+@@ -134,13 +165,9 @@
+     b[v]=nil
+     return out
+ end
+-local function read(obj,name,...)
+-    if obj==nil then return 'no_api' end
+-    local fn=safe(function() return obj[name] end)
+-    if type(fn)~='function' then return 'no_method' end
+-    local ok,v=pcall(fn,obj,...)
+-    if not ok then return 'error' end
+-    if v==nil then return 'nil' end
++local function read(object,name,...)
++    local st,v=rawRead(object,name,...)
++    if st~='ok' then return st end
+     local budget={left=150}
+     local good,data=pcall(compact,v,budget,0)
+     if not good then return 'format_error' end
+@@ -149,39 +176,46 @@
+ local slots={}
+ local snapshotId, snapshotPlayer, nextScan=0,nil,1500
+ local seenSkills, skillCount, callbacks={},0,{}
+-local function parseSocketInfo(socketInfo)
+-    if type(socketInfo)~='table' then return nil end
+-    local sockets={}
+-    for slot,info in pairs(socketInfo) do
+-        if type(info)=='table' then
+-            local slotNum=integer(slot)
+-            if slotNum and slotNum>0 then
+-                local socketData={slot=slotNum,items={}}
+-                for idx,itemId in pairs(info) do
+-                    if type(itemId)=='number' and itemId>0 then
+-                        local st,item=read(X2Item,'GetItemInfoByType',itemId)
+-                        socketData.items[idx]={id=itemId,id_status=st,name=st=='ok' and compact(item,{left=30},0) or nil}
+-                    end
+-                end
+-                if #socketData.items>0 then sockets[slotNum]=socketData end
+-            end
+-        end
+-    end
+-    return #sockets>0 and sockets or nil
++local function indexedIds(values)
++    local entries={}
++    if type(values)=='table' then
++        for key,id in pairs(values) do
++            local index=tonumber(key)
++            if index and index>0 and index==math.floor(index) and type(id)=='number' and id>0 and id==math.floor(id) and id<=2147483647 then
++                entries[#entries+1]={index=index,id=id}
++            end
++        end
++    end
++    table.sort(entries,function(a,b) return a.index<b.index end)
++    return entries
++end
++local function hash(text)
++    local value=5381
++    for i=1,#text do value=(value*33+text:byte(i))%4294967296 end
++    return string.format('%08x',value)
++end
++local function utf8Prefix(text,limit)
++    if type(text)~='string' then return nil end
++    local cut=0
++    for index in text:gmatch('()[%z\1-\127\194-\244]') do
++        if cut==limit then return text:sub(1,index-1) end
++        cut=cut+1
++    end
++    return text
+ end
+ 
+ local recent, effects={},{}
+ local function observe(who,what,force)
+     local key=who..what
+     local method='Unit'..what
+-    local state,count=read(X2Unit,method..'Count',who)
++    local state,count=read('X2Unit',method..'Count',who)
+     local id=who=='target' and (unit('GetUnitId',who) or unit('UnitName',who)) or nil
+     local row={kind='effects',unit=who,group=what,status=state,count=count,target_id=id,items={}}
+     if state=='ok' and type(count)=='number' and count>=0 then
+         row.limited=count>32
+         for i=1,math.min(32,count) do
+-            local a,t=read(X2Unit,method..'Tooltip',who,i)
+-            local d,e=read(X2Unit,method,who,i)
++            local a,t=read('X2Unit',method..'Tooltip',who,i)
++            local d,e=read('X2Unit',method,who,i)
+             t=type(t)=='table' and t or {}
+             e=type(e)=='table' and e or {}
+             row.items[i]={name=scalar(t.name or e.name),id=scalar(e.buff_id or e.buffId or e.id or t.buffType),
+@@ -202,53 +236,270 @@
+     end
+ end
+ local dirtyAt
++local profileJob, requestedProfile
++local gearCache, profileGear, profileComplete, publishedProfile={},nil,nil,nil
++local catalogHash, changed, learning={}, {}, {}
++local function emitChanged(key,row)
++    local signature=json(row)
++    if changed[key]==signature then return end
++    changed[key]=signature
++    row.snapshot=snapshotId
++    put(row)
++end
++local function scheduledRead(object,method,...)
++    coroutine.yield()
++    return rawRead(object,method,...)
++end
++local function socketRows(slot,sockets)
++    if type(sockets)~='table' then return end
++    for _,entry in ipairs(indexedIds(sockets.socketItem)) do
++        local st,item=scheduledRead('X2Item','GetItemInfoByType',entry.id)
++        local name=type(item)=='table' and item.name or item
++        put({kind='socket_item',snapshot=snapshotId,slot=slot,socket_index=entry.index,item_type=entry.id,
++            maxSocket=scalar(sockets.maxSocket),name=type(name)=='string' and utf8Prefix(name,256) or nil,status=st})
++    end
++end
++local skillFields={name='name',ability_name='abilityName',learn_level='learnLevel',next_learn_level='nextLearnLevel',
++    level_step='levelStep',skill_points='skillPoints',upgrade_cost='upgradeCost',mana_cost='manaCost',
++    cooldown_ms='cooldownTime',cast_ms='castingTime',min_range='minRange',max_range='maxRange',
++    harmful='isHarmful',helpful='isHelpful'}
++local function scanSkills(player)
++    local catalog,skillInfo={},{}
++    local function info(id)
++        if not skillInfo[id] then
++            local st,value=scheduledRead('X2Skill','Info',id)
++            if st=='ok' and type(value)~='table' then st='unexpected_type' end
++            skillInfo[id]={status=st,value=type(value)=='table' and value or {}}
++        end
++        return skillInfo[id].status,skillInfo[id].value
++    end
++    for _,branch in ipairs({1,3,5}) do
++        local st,list=scheduledRead('X2Ability','GetAbilityActiveSkills',branch)
++        local entries=indexedIds(list)
++        if #entries==0 then
++            if st=='ok' then st=type(list)=='table' and next(list)==nil and 'empty' or 'unexpected_type' end
++            catalog[#catalog+1]={kind='skill_catalog',branch_type=branch,status=st}
++        else
++            local branchStatus,branchActive=scheduledRead('X2Ability','IsActiveAbility',branch)
++            if type(branchActive)~='boolean' then branchActive=nil end
++            for _,entry in ipairs(entries) do
++                local id=entry.id
++                local state,value=info(id)
++                local row={kind='skill_catalog',branch_type=branch,index=entry.index,id=id,status=state}
++                for field,source in pairs(skillFields) do
++                    local v=value[source]
++                    if field=='name' or field=='ability_name' then
++                        row[field]=utf8Prefix(v,256)
++                    elseif type(v)=='number' or type(v)=='boolean' then
++                        row[field]=scalar(v)
++                    end
++                end
++                row.description=utf8Prefix(value.description,512)
++                catalog[#catalog+1]=row
++                local tooltipStatus,tooltip=scheduledRead('X2Skill','GetSkillTooltip',id,0)
++                local learned
++                if type(tooltip)=='table' and type(tooltip.isLearned)=='boolean' then learned=tooltip.isLearned end
++                emitChanged('state:'..branch..':'..id,{kind='skill_state',branch_type=branch,id=id,
++                    status=learned==nil and 'unknown' or 'ok',learned=learned,tooltip_status=tooltipStatus,
++                    branch_status=branchStatus,branch_active=branchActive,
++                    skill_learned_events=learning.SKILL_LEARNED,heir_skill_learn_events=learning.HEIR_SKILL_LEARN})
++                local synergyStatus,links=scheduledRead('X2Ability','GetSynergySkills',id,true)
++                local linked=indexedIds(links)
++                if synergyStatus=='ok' and (type(links)~='table' or (#linked==0 and next(links)~=nil)) then
++                    synergyStatus='unexpected_type'
++                end
++                local rows={}
++                for i,link in ipairs(linked) do
++                    local nameStatus,detail=info(link.id)
++                    rows[i]={index=link.index,id=link.id,name=utf8Prefix(detail.name,128),status=nameStatus}
++                end
++                local signature=json({status=synergyStatus,items=rows})
++                local key='synergy:'..branch..':'..id
++                if changed[key]~=signature then
++                    for first=1,math.max(#rows,1),12 do
++                        coroutine.yield()
++                        local chunk={}
++                        for i=first,math.min(first+11,#rows) do chunk[#chunk+1]=rows[i] end
++                        put({kind='synergy_map',snapshot=snapshotId,branch_type=branch,id=id,status=synergyStatus,
++                            empty=synergyStatus=='ok' and #rows==0 or nil,items=chunk,part=math.floor((first-1)/12)+1,
++                            parts=math.max(1,math.ceil(#rows/12))})
++                    end
++                    changed[key]=signature
++                end
++            end
++        end
++    end
++    local signature=json(catalog)
++    if catalogHash[player]~=signature then
++        local digest=hash(signature)
++        for _,row in ipairs(catalog) do
++            coroutine.yield()
++            row.snapshot,row.catalog_hash=snapshotId,digest
++            put(row)
++        end
++        catalogHash[player]=signature
++    end
++end
++local function scanHotkeys()
++    local settings=manual
++    for _,spec in ipairs({{'GetOptionBinding','hotkey_action'},{'GetOptionBindingButton','hotkey_button'}}) do
++        local method,field=spec[1],spec[2]
++        local name=settings[field]
++        if not name then
++            local st=lookup('X2Hotkey',method)
++            emitChanged(method,{kind='hotkey_binding',method=method,status=st=='ok' and 'no_selection' or st})
++        else
++            for index=1,2 do
++                local st,v,second
++                if field=='hotkey_action' then
++                    st,v,second=scheduledRead('X2Hotkey',method,name,index,tonumber(settings.hotkey_option),tonumber(settings.hotkey_arg))
++                else
++                    st,v,second=scheduledRead('X2Hotkey',method,name,index)
++                end
++                if type(v)=='string' then v=utf8Prefix(v,512) end
++                if type(second)=='string' then second=utf8Prefix(second,512) end
++                emitChanged(method..index,{kind='hotkey_binding',method=method,binding_name=name,index=index,
++                    option=field=='hotkey_action' and tonumber(settings.hotkey_option) or nil,
++                    arg=field=='hotkey_action' and tonumber(settings.hotkey_arg) or nil,
++                    status=st,value=scalar(v),second_return=scalar(second)})
++            end
++            changed[method]=nil
++        end
++        if not name then changed[method..1],changed[method..2]=nil,nil end
++    end
++end
+ local function snapshot(s,why)
+     dirtyAt=nil
+     snapshotId=snapshotId+1
++    if snapshotPlayer~=s.player then
++        if snapshotPlayer then learning={} end
++        gearCache,changed={}, {}
++        profileGear,profileComplete,publishedProfile=nil,nil,nil
++    end
+     snapshotPlayer=s.player
+-    put({kind='profile',snapshot=snapshotId,reason=why,state=s,callbacks=callbacks,
+-        unavailable='not queried: UnitAttr, UnitModifierInfo, UnitDPSInfo, UnitCriticalInfo, UnitDefensivePower, UnitMagicResistPower, UnitHeirLevel, heir selection, learned skill list'})
++    local unavailable={}
++    for _,method in ipairs(unitUnavailable) do
++        if lookup('X2Unit',method)=='no_method' then unavailable[method]='no_method' end
++    end
+     local function field(obj,name,...)
++        coroutine.yield()
+         local st,v,cut=read(obj,name,...)
+         put({kind='field',snapshot=snapshotId,method=name,status=st,value=v,limited=cut})
+     end
+-    field(X2Unit,'UnitLevel','player')
+-    field(X2Unit,'UnitGearScore','player',false)
+-    field(X2Unit,'UnitHealthInfo','player')
+-    field(X2Unit,'UnitManaInfo','player')
++    field('X2Unit','UnitLevel','player')
++    field('X2Unit','UnitGearScore','player',false)
++    field('X2Unit','UnitHealthInfo','player')
++    field('X2Unit','UnitManaInfo','player')
+     -- 0.3.1: confirmed by the 0.3.0 audit. UnitInfo = final stats (attack, crit, penetration, block...),
+     -- UnitModifierInfo = raw modifiers, GetActiveAbility = specialization levels.
+-    field(X2Unit,'UnitInfo','player')
+-    field(X2Unit,'UnitModifierInfo','player')
+-    field(X2Ability,'GetAllMyActabilityInfos')
+-    field(X2Unit,'GetTargetAbilityTemplates','player')
+-    field(X2Ability,'GetActiveAbility')
+-    field(X2Player,'PlayerInCombat')
++    field('X2Unit','UnitInfo','player')
++    field('X2Unit','UnitModifierInfo','player')
++    field('X2Ability','GetAllMyActabilityInfos')
++    field('X2Unit','GetTargetAbilityTemplates','player')
++    field('X2Ability','GetActiveAbility')
++    field('X2Player','PlayerInCombat')
+     local labels={}
+     for k,v in pairs(slots) do if type(v)=='number' then labels[v]=k end end
++    local gearState,evolving={},{}
+     local function gear(i)
+-        local st,id=read(X2Equipment,'GetEquippedItemType',i)
+-        local ts,t,cut=read(X2Equipment,'GetEquippedItemTooltipInfo',i,false)
+-        put({kind='gear',snapshot=snapshotId,slot=i,label=labels[i],id_status=st,item_type=id,
+-            status=ts,tooltip=t,limited=cut})
++        local st,id=scheduledRead('X2Equipment','GetEquippedItemType',i)
++        local ts,raw=scheduledRead('X2Equipment','GetEquippedItemTooltipInfo',i,false)
++        local budget={left=150}
++        local t=compact(raw,budget,0)
++        local tooltip=type(raw)=='table' and raw or {}
++        local evolve=type(tooltip.evolvingInfo)=='table' and tooltip.evolvingInfo or nil
++        local sockets=type(tooltip.socketInfo)=='table' and tooltip.socketInfo or nil
++        local attempts=evolve and scalar(evolve.evolveChance)
++        local equipped=st=='ok' and type(id)=='number' and id>0
++        local signature=json({item_type=scalar(id),id_status=st,status=ts,tooltip=t,replace_attempts=attempts,
++            sockets=sockets and indexedIds(sockets.socketItem),maxSocket=sockets and scalar(sockets.maxSocket)})
++        local tooltipHash=t and hash(json(t)) or nil
++        local old=gearCache[i]
++        if not old or old.signature~=signature then
++            local row={kind='gear',snapshot=snapshotId,slot=i,label=labels[i],id_status=st,item_type=scalar(id),
++                equipped=equipped,status=ts,tooltip=t,tooltip_hash=tooltipHash,limited=budget.cut,
++                replace_attempts=attempts,maxSocket=sockets and scalar(sockets.maxSocket)}
++            if #json(row)>11000 then row.tooltip=compact(raw,{left=3},0); row.limited=true end
++            put(row)
++            socketRows(i,sockets)
++            old={signature=signature,snapshot=snapshotId}
++            gearCache[i]=old
++        end
++        gearState[i]={label=labels[i],item_type=scalar(id),equipped=equipped,id_status=st,
++            tooltip_hash=tooltipHash,gear_snapshot=old.snapshot}
++        if evolve then
++            local data=compact(evolve,{left=150},0)
++            local row={kind='evolving',snapshot=snapshotId,slot=i,item_type=scalar(id),
++                evolvingInfo=data,replace_attempts=attempts}
++            if #json(row)>11000 then row.evolvingInfo=compact(evolve,{left=3},0); row.limited=true end
++            evolving[#evolving+1]=row
++        end
+     end
+     if X2Equipment then
+         for i=1,19 do gear(i) end
+         for i in pairs(labels) do if i<1 or i>19 then gear(i) end end
+     else put({kind='gear',snapshot=snapshotId,status='no_api'}) end
+-    auras(true)
++    local main,off=gearState[slots.MAINHAND or 16],gearState[slots.OFFHAND or 17]
++    profileComplete=main and off and main.equipped and off.equipped and main.tooltip_hash~=nil and off.tooltip_hash~=nil or false
++    profileGear=gearState
++    publishedProfile=snapshotId
++    if why=='profile_changed' and not profileComplete then why='profile_changed_incomplete' end
++    put({kind='profile',snapshot=snapshotId,reason=why,state=s,callbacks=callbacks,gear=gearState,gear_complete=profileComplete,
++        gs=unit('UnitGearScore','player',false),hp=s.hp,max_hp=s.max_hp,unavailable=unavailable})
++    for _,row in ipairs(evolving) do coroutine.yield(); put(row) end
++    for _,who in ipairs({'player','target'}) do
++        for _,what in ipairs({'Buff','DeBuff'}) do
++            coroutine.yield()
++            observe(who,what,true)
++        end
++    end
+     put({kind='profile_end',snapshot=snapshotId,loss=lost})
++    scanSkills(s.player)
++    scanHotkeys()
+ end
+ local function scan(s,why)
+-    local ok=pcall(snapshot,s,why)
+-    if not ok then put({kind='profile_error',snapshot=snapshotId}) end
+-    flush()
++    profileJob={player=s.player,thread=coroutine.create(function() snapshot(s,why) end)}
++end
++local manualFile='ArcheRage_CombatAnalyst.settings'
++local manualFields={'heir_level','epherund','branch_points','labor','gold','hotkey_action','hotkey_button','hotkey_option','hotkey_arg'}
++local function manualText(values)
++    local lines={}
++    for _,field in ipairs(manualFields) do lines[#lines+1]=field..'='..(values[field] or '') end
++    return table.concat(lines,'\n')..'\n'
++end
++local function applyManual(text,source)
++    local values={}
++    for line in text:gmatch('[^\r\n]+') do
++        local field,value=line:match('^%s*([%w_]+)%s*=%s*(.-)%s*$')
++        if field and value~='' then values[field]=utf8Prefix(value,128) end
++    end
++    local storage='file'
++    if source=='ui' then
++        local saved=safe(function()
++            local f=io.open(manualFile,'w')
++            if not f then return false end
++            local written=f:write(manualText(values))
++            local closed=f:close()
++            return written and closed
++        end)
++        if not saved then storage='session' end
++    end
++    local nextValues={}
++    for _,field in ipairs(manualFields) do
++        local value=values[field]
++        nextValues[field]=value
++        if value~=manual[field] then
++            put({kind='manual',field=field,value=value,source=source,storage=storage,status=value and 'ok' or 'cleared'})
++        end
++    end
++    manual=nextValues
++    return storage
+ end
+ local function skill(id,name)
+     if type(id)~='number' or id<=0 or id~=math.floor(id) or id>2147483647 or seenSkills[id] or skillCount>=64 then return end
+     seenSkills[id]=true; skillCount=skillCount+1
+-    local st,v,cut=read(X2Skill,'Info',id)
+-    local ok,cd=read(X2Skill,'GetCooldown',id,true)
++    local st,v,cut=read('X2Skill','Info',id)
++    local ok,cd=read('X2Skill','GetCooldown',id,true)
+     put({kind='observed_skill',fight=active.id,id=id,name=scalar(name),status=st,info=v,limited=cut,
+         cooldown_status=ok,cooldown_first_return=cd})
+ end
+@@ -279,7 +530,9 @@
+         targets={}, distinct=0, gaps=0, max_dt=0, missing=0, unknownIds=0}
+     local r={kind='start',fight=active.id,player=player,reason=why,gs=unit('UnitGearScore','player',false),level=unit('UnitLevel','player')}
+     if previous then r.prior=previous; r.prior_age_ms=math.floor(clock-lastSample) end
+-    r.snapshot=snapshotId; r.profile_pending=dirtyAt~=nil
++    r.snapshot=publishedProfile or 0; r.profile_pending=dirtyAt~=nil or profileJob~=nil
++    if snapshotPlayer==player then r.gear,r.gear_complete=profileGear,profileComplete end
++    r.hp,r.max_hp,r.version=unit('UnitHealth','player'),unit('UnitMaxHealth','player'),VERSION
+     put(r); sample(readState())
+     for _,row in ipairs(recent) do
+         if clock-row.observed_ms<=10000 then row.fight=active.id; row.before_first_hit=true; put(row)
+@@ -390,13 +643,14 @@
+ -- 0.3.0: one-shot API audit. Read-only: only lists method names and calls
+ -- documented/known getters with the 'player' unit. Output goes to the same JSONL.
+ local auditRuns = 0
++local auditJob
+ local function audit()
+-    if active then put({kind='api_audit',stage='skipped',reason='in_combat'}); return false end
+     auditRuns = auditRuns + 1
+     local run = auditRuns
+     -- Stage 1: try to import API ids so more X2* tables become visible.
+     local imported = {}
+     for id = 1, 60 do
++        coroutine.yield()
+         local ok, res = pcall(function() return ADDON:ImportAPI(id) end)
+         if ok and res ~= false then imported[#imported+1] = id end
+     end
+@@ -411,6 +665,7 @@
+     table.sort(objects)
+     put({kind='api_audit',stage='objects',run=run,names=objects})
+     for _, name in ipairs(objects) do
++        coroutine.yield()
+         local methods = {}
+         safe(function()
+             for m, f in pairs(_G[name]) do
+@@ -429,67 +684,38 @@
+         end
+     end
+     -- Stage 3: documented/known getters. Arguments are only 'player' or small ids.
+-    local function try(obj, objName, method, ...)
+-        local st, v, cut = read(obj, method, ...)
++    local function try(objName, method, ...)
++        coroutine.yield()
++        local st, v, cut = read(objName, method, ...)
+         put({kind='api_audit',stage='call',run=run,object=objName,method=method,
+             args={...},status=st,value=v,limited=cut})
+     end
+-    local tried = {}
+-    local unitCalls = {'UnitAttr','UnitModifierInfo','UnitDPSInfo','UnitCriticalInfo','UnitDefensivePower',
+-        'UnitMagicResistPower','UnitHeirLevel','UnitLevel','UnitHealthInfo','UnitManaInfo','UnitGearScore',
+-        'UnitClass','UnitRace','UnitGender','UnitExp','UnitMaxExp','UnitInfo','UnitAbilityInfo','UnitHeirSkillInfo',
++    local unitCalls = {'UnitModifierInfo','UnitLevel','UnitHealthInfo','UnitManaInfo','UnitGearScore','UnitInfo',
+         'GetTargetAbilityTemplates','GetCurrentZoneGroup'}
+     if X2Unit then
+-        for _, m in ipairs(unitCalls) do tried[m] = true; try(X2Unit, 'X2Unit', m, 'player') end
+-        -- Any other read-only Unit* query that exists in this client, 'player' argument only.
+-        local extra = {}
+-        safe(function()
+-            for m, f in pairs(X2Unit) do
+-                if type(m) == 'string' and type(f) == 'function' and not tried[m] and m:match('^Unit') and
+-                    not m:find('Buff') and not m:find('DeBuff') and not m:find('Tooltip') then
+-                    extra[#extra+1] = m
+-                end
+-            end
+-        end)
+-        table.sort(extra)
+-        for i = 1, math.min(80, #extra) do try(X2Unit, 'X2Unit', extra[i], 'player') end
++        for _, m in ipairs(unitCalls) do try('X2Unit',m,'player') end
++        for _, m in ipairs(unitUnavailable) do
++            local st=lookup('X2Unit',m)
++            put({kind='api_audit',stage='call',run=run,object='X2Unit',method=m,args={'player'},
++                status=st=='ok' and 'available_not_called' or st})
++        end
+     else put({kind='api_audit',stage='call',run=run,object='X2Unit',status='no_api'}) end
+     if X2Ability then
+-        try(X2Ability, 'X2Ability', 'GetActiveAbility')
+-        for i = 1, 14 do try(X2Ability, 'X2Ability', 'IsActiveAbility', i) end
+-        try(X2Ability, 'X2Ability', 'GetAllMyActabilityInfos')
+-    end
+-    if X2Player then try(X2Player, 'X2Player', 'PlayerInCombat') end
+-    -- Heir/Ephe'rune and other skill-set getters: only no-argument names containing known keywords.
+-    for _, objName in ipairs({'X2HeirSkill','X2Ability','X2Skill','X2Hero','X2Equipment','X2Item'}) do
+-        local obj = _G[objName]
+-        if type(obj) == 'table' then
+-            local names = {}
+-            safe(function()
+-                for m, f in pairs(obj) do
+-                    if type(m) == 'string' and type(f) == 'function' and (m:match('^GetMy') or m:match('^GetLearned') or
+-                        m:match('^GetAll') or m:match('^GetCurrent') or m:match('^GetActive') or m:match('^GetSelected')) and
+-                        not m:find('Tooltip') then names[#names+1] = m end
+-                end
+-            end)
+-            table.sort(names)
+-            for i = 1, math.min(30, #names) do
+-                if not (objName == 'X2Ability' and (names[i] == 'GetActiveAbility' or names[i] == 'GetAllMyActabilityInfos')) then
+-                    try(obj, objName, names[i])
+-                end
+-            end
+-        end
+-    end
++        try('X2Ability','GetActiveAbility')
++        for i = 1, 14 do try('X2Ability','IsActiveAbility',i) end
++        try('X2Ability','GetAllMyActabilityInfos')
++    end
++    if X2Player then try('X2Player','PlayerInCombat') end
+     -- Stage 4: item detail for gear slots (awakening, synthesis, engravings if the client exposes them).
+     if X2Equipment then
+         for i = 1, 19 do
+-            local st, t, cut = read(X2Equipment, 'GetEquippedItemTooltipInfo', i, false)
++            coroutine.yield()
++            local st, t, cut = read('X2Equipment','GetEquippedItemTooltipInfo',i,false)
+             put({kind='api_audit',stage='gear_full',run=run,slot=i,status=st,tooltip=t,limited=cut})
+         end
+     end
+     put({kind='api_audit',stage='done',run=run,loss=lost})
+     flush()
+-    return true
+ end
+ local lastAura=-1000
+ local function tick(dt)
+@@ -513,8 +739,11 @@
+         end
+         if armed and active and clock-lastAura>=500 then
+             lastAura=clock; auras(false)
+-        elseif armed and not active and s.player and s.player~='' and s.in_combat~=true and clock>=nextScan and (snapshotPlayer~=s.player or (dirtyAt and clock>=dirtyAt)) then
+-            nextScan=clock+5000; scan(s,dirtyAt and 'profile_changed' or 'automatic')
++        elseif armed and not active and not profileJob and s.player and s.player~='' and s.in_combat~=true and
++            (requestedProfile or (clock>=nextScan and (snapshotPlayer~=s.player or (dirtyAt and clock>=dirtyAt)))) then
++            nextScan=clock+5000
++            scan(s,requestedProfile and 'manual' or (dirtyAt and 'profile_changed' or 'automatic'))
++            requestedProfile=nil
+         end
+         previous=s
+         if status then safe(function()
+@@ -526,6 +755,25 @@
+             status:SetText(msg)
+         end) end
+     end
++    if not active and (profileJob or auditJob) then
++        local _,inCombat=rawRead('X2Player','PlayerInCombat')
++        if inCombat~=true then
++            if profileJob and unit('UnitName','player')~=profileJob.player then
++                put({kind='profile_error',snapshot=snapshotId,status='character_changed'})
++                profileJob=nil
++                snapshotPlayer=nil
++            end
++            if auditJob then
++                local ok=coroutine.resume(auditJob)
++                if not ok then put({kind='api_audit',stage='error',status='scan_failed'}) end
++                if not ok or coroutine.status(auditJob)=='dead' then auditJob=nil; flush() end
++            elseif profileJob and armed then
++                local ok=coroutine.resume(profileJob.thread)
++                if not ok then put({kind='profile_error',snapshot=snapshotId}); dirtyAt=clock+5000 end
++                if not ok or coroutine.status(profileJob.thread)=='dead' then profileJob=nil; flush() end
++            end
++        end
++    end
+     if clock-lastFlush>=FLUSH_MS then lastFlush=clock; flush() end
+ end
+ local function init()
+@@ -533,6 +781,19 @@
+         local ok,result=pcall(function() return ADDON:ImportAPI(id) end)
+         diagnostics['import_'..id]=ok and result~=false
+     end
++    for _,name in ipairs({'ABILITY','SKILL','ITEM','HOTKEY','EQUIPMENT'}) do
++        local kind=API_TYPE and API_TYPE[name]
++        local id=type(kind)=='table' and kind.id or type(kind)=='number' and kind
++        if id then diagnostics['import_'..name]=pcall(function() ADDON:ImportAPI(id) end) end
++    end
++    local fileText=safe(function()
++        local f=io.open(manualFile,'r')
++        if not f then return end
++        local text=f:read(16385)
++        f:close()
++        if text and #text<=16384 then return text end
++    end)
++    if fileText then applyManual(fileText,'settings_file') end
+     slots={
+     HEAD=ES_HEAD,NECK=ES_NECK,CHEST=ES_CHEST,WAIST=ES_WAIST,LEGS=ES_LEGS,HANDS=ES_HANDS,
+     FEET=ES_FEET,ARMS=ES_ARMS,BACK=ES_BACK,EAR_1=ES_EAR_1,EAR_2=ES_EAR_2,
+@@ -542,7 +803,7 @@
+     if unitType then diagnostics.unit_import=pcall(function() ADDON:ImportAPI(unitType) end) end
+     diagnostics.player_import=pcall(function() ADDON:ImportAPI(32) end)
+     -- Numeric IDs cross-checked against the RU addon reference: window, label, button, drawable, color, text style.
+-    for _,v in ipairs({0,1,2,6,7,13}) do
++    for _,v in ipairs({0,1,2,4,6,7,13}) do
+         local ok=pcall(function() ADDON:ImportObject(v) end)
+         diagnostics['object_'..v]=ok
+     end
+@@ -556,6 +817,9 @@
+         local eok,eres=pcall(function() return UIParent:SetEventHandler(eventName,function(...)
+             if not armed then return end
+             callbacks[eventName]=(callbacks[eventName] or 0)+1
++            if eventName=='SKILL_LEARNED' or eventName=='HEIR_SKILL_LEARN' then
++                learning[eventName]=(learning[eventName] or 0)+1
++            end
+             if eventName=='UNIT_EQUIPMENT_CHANGED' or eventName=='ABILITY_CHANGED' or eventName=='SKILL_LEARNED' or eventName=='HEIR_SKILL_LEARN' then
+                 dirtyAt=clock+2000
+                 seenSkills={}; skillCount=0
+@@ -610,19 +874,60 @@
+             pause:SetText(armed and 'Пауза' or 'Продолжить')
+         end)
+         button('ACA_Save','Сохранить',174,function() if active then finish('manual_save') end
+-            local s=readState()
+-            if s.player and s.in_combat~=true then scan(s,'manual') end
++            requestedProfile=true
+             put({kind='checkpoint',callbacks=callbacks,snapshot=snapshotId,loss=lost,version=VERSION})
+             flush()
+             if status then status:SetText(lastError and (#queue>0 and 'Сбой записи' or 'Резерв') or 'Запись завершена') end end)
+         button('ACA_Audit','Аудит API (вне боя)',8,function()
+-            local ok,done=pcall(audit)
+-            if status then
+-                if not ok then put({kind='api_audit',stage='error',message=tostring(done)}); flush(); status:SetText('Ошибка аудита')
+-                elseif done then status:SetText(lastError and 'Аудит: сбой записи' or 'Аудит записан')
+-                else status:SetText('Аудит только вне боя') end
++            local _,inCombat=rawRead('X2Player','PlayerInCombat')
++            if active or inCombat==true then
++                put({kind='api_audit',stage='skipped',reason='in_combat'})
++                flush()
++                status:SetText('Аудит только вне боя')
++            elseif not auditJob then
++                auditJob=coroutine.create(audit)
++                status:SetText('Аудит запланирован')
+             end
+         end,90,326)
++        local manualOK=pcall(function()
++            local editor=frame:CreateChildWidget('editboxmultiline','ACA_ManualFields',0,true)
++            editor:SetExtent(324,118); editor:AddAnchor('TOPLEFT',frame,8,156)
++            editor:SetText(manualText(manual))
++            safe(function() editor:SetMaxTextLength(2048) end)
++            safe(function()
++                editor.style:SetAlign(ALIGN_TOP_LEFT)
++                editor.style:SetColorByKey('default')
++                editor:SetCursorColorByColorKey('editbox_cursor_default')
++                local bg=editor:CreateDrawable('ui/common/default.dds','editbox_df','background')
++                bg:AddAnchor('TOPLEFT',editor,-10,-10)
++                bg:AddAnchor('BOTTOMRIGHT',editor,10,10)
++            end)
++            editor:Show(false)
++            local apply=button('ACA_ManualApply','Применить',174,function()
++                local value=safe(function() return editor:GetText() end)
++                if type(value)~='string' then
++                    put({kind='manual',source='settings_file',status='ui_read_failed',settings_file=manualFile})
++                else
++                    local storage=applyManual(value,'ui')
++                    requestedProfile=true
++                    editor:SetText(manualText(manual))
++                    status:SetText(storage=='file' and 'Поля сохранены' or 'Поля сохранены до выхода')
++                end
++                flush()
++            end,278,150)
++            apply:Show(false)
++            local open=false
++            button('ACA_Manual','Ручные поля',8,function()
++                open=not open
++                frame:SetExtent(340,open and 314 or 156)
++                editor:Show(open)
++                apply:Show(open)
++            end,124,150)
++            frame:SetExtent(340,156)
++        end)
++        if not manualOK then
++            put({kind='manual',source='settings_file',status='ui_unavailable',settings_file=manualFile})
++        end
+     end)
+     put({kind='ui',ok=uiOK,message=not uiOK and tostring(uiErr) or nil}); flush()
+ end
+--- a/test_combat_analyst.py
++++ b/test_combat_analyst.py
+@@ -1,5 +1,6 @@
+ """Local regression tests of the addon using the same Lua version as the client."""
+ import json
++import os
+ import unittest
+ from pathlib import Path
+ 
+@@ -195,5 +196,172 @@
+         self.assertEqual([r['damage_in'] for r in rows if r['kind']=='end'], [1020])
+ 
+ 
++class BlockA(unittest.TestCase):
++    setUp = CombatAnalyst.setUp
++    run_lua = CombatAnalyst.run_lua
++
++    def test_sockets_catalog_synergy_and_state(self):
++        rows = self.run_lua('''
++            local gearRead=X2Equipment.GetEquippedItemTooltipInfo
++            gearReads=0
++            X2Equipment.GetEquippedItemTooltipInfo=function(self,i)
++                gearReads=gearReads+1
++                local tooltip=gearRead(self,i)
++                if tooltip and i==16 then
++                    tooltip.evolvingInfo.evolveChance=0
++                    tooltip.socketInfo={maxSocket=6,socketItem={[3]=43537,[5]=0,[6]=43538}}
++                end
++                return tooltip
++            end
++            X2Item={GetItemInfoByType=function(_,id) if id==43537 then return {name='Камень'} end end}
++            X2Ability.GetAbilityActiveSkills=function(_,branch)
++                if branch==1 or branch==3 then return {[2]=100+branch} end
++            end
++            X2Ability.IsActiveAbility=function(_,branch) return branch==1 end
++            X2Ability.GetSynergySkills=function(_,id,direction)
++                assert(direction==true)
++                return id==101 and {[3]=103} or {}
++            end
++            X2Skill={
++                Info=function(_,id) return {name='Skill '..id,description=string.rep('я',600),
++                    isHarmful=false,cooldownTime=42000,castingTime=1500} end,
++                GetSkillTooltip=function(_,id,item) assert(item==0); if id==101 then return {isLearned=false} end end
++            }
++            function frames(n) for _=1,n do tick(16) end end
++            tick(2000)
++            assert(gearReads==0)
++            inCombat=true; frames(100); assert(gearReads==0)
++            inCombat=false; frames(180)
++            click('ACA_Save'); frames(180)
++        ''')
++        sockets = [r for r in rows if r['kind']=='socket_item']
++        self.assertEqual([(r['socket_index'], r['item_type'], r.get('name'), r['status']) for r in sockets],
++                         [(3, 43537, 'Камень', 'ok'), (6, 43538, None, 'nil')])
++        self.assertTrue(all(r['maxSocket']==6 for r in sockets))
++        gear = [r for r in rows if r['kind']=='gear' and r['slot']==16]
++        self.assertEqual(len(gear), 1)
++        self.assertEqual(gear[0]['replace_attempts'], 0)
++        evolving = next(r for r in rows if r['kind']=='evolving' and r['slot']==16)
++        self.assertEqual(evolving['evolvingInfo']['evolveChance'], evolving['replace_attempts'])
++        catalog = [r for r in rows if r['kind']=='skill_catalog']
++        self.assertEqual([r['branch_type'] for r in catalog], [1,3,5])
++        self.assertEqual(catalog[0]['description'], 'я'*512)
++        self.assertEqual((catalog[0]['cooldown_ms'], catalog[0]['cast_ms']), (42000, 1500))
++        self.assertFalse(catalog[0]['harmful'])
++        self.assertEqual(catalog[2]['status'], 'nil')
++        state = {r['id']:r for r in rows if r['kind']=='skill_state'}
++        self.assertFalse(state[101]['learned'])
++        self.assertFalse(state[103]['branch_active'])
++        self.assertEqual(state[103]['status'], 'unknown')
++        links = [r for r in rows if r['kind']=='synergy_map']
++        self.assertEqual(links[0]['items']['1']['name'], 'Skill 103')
++        self.assertTrue(links[1]['empty'])
++        profiles = [r for r in rows if r['kind']=='profile']
++        self.assertEqual(len(profiles), 2)
++        self.assertEqual(profiles[1]['gear']['16']['gear_snapshot'], profiles[0]['snapshot'])
++        self.assertEqual(profiles[0]['unavailable']['UnitAttr'], 'no_method')
++        self.assertNotIn('UnitModifierInfo', profiles[0]['unavailable'])
++        rows = self.run_lua('''
++            X2Skill.Info=function(_,id) return {name='Changed '..id} end
++            events.SKILL_LEARNED(101)
++            frames(520)
++        ''')
++        self.assertEqual(len({r['catalog_hash'] for r in rows if r['kind']=='skill_catalog'}), 2)
++        self.assertTrue(any(r.get('skill_learned_events')==1 for r in rows if r['kind']=='skill_state'))
++
++    def test_manual_hotkeys_and_audit_allowlist(self):
++        rows = self.run_lua('''
++            local writer=io.open
++            io.open=function(path,mode)
++                if mode=='w' then
++                    assert(path=='ArcheRage_CombatAnalyst.settings')
++                    return {write=function(_,s) settings=s; return true end,close=function() return true end}
++                end
++                return writer(path,mode)
++            end
++            X2Hotkey={
++                GetOptionBinding=function(_,name,index,option,arg)
++                    assert(name=='ACTION' and option==0 and arg==2)
++                    if index==1 then return 'Ctrl+1',false end
++                end,
++                EnableHotkey=function() forbidden=true end
++            }
++            X2Unit.UnitUnexpected=function() forbidden=true end
++            X2Ability.GetLearnedUnexpected=function() forbidden=true end
++            widgets.ACA_ManualFields.GetText=function()
++                return 'labor=175\\ngold=200\\nhotkey_action=ACTION\\nhotkey_option=0\\nhotkey_arg=2\\nhotkey_button=BUTTON'
++            end
++            click('ACA_ManualApply')
++            assert(settings:find('labor=175',1,true))
++            click('ACA_ManualApply')
++            tick(2000)
++            for _=1,180 do tick(16) end
++            click('ACA_Audit')
++            for _=1,340 do tick(16) end
++            assert(not forbidden)
++        ''')
++        self.assertEqual([r['value'] for r in rows if r['kind']=='manual' and r['field']=='labor'], ['175'])
++        bindings = [r for r in rows if r['kind']=='hotkey_binding']
++        self.assertEqual(bindings[0]['value'], 'Ctrl+1')
++        self.assertFalse(bindings[0]['second_return'])
++        self.assertEqual([r['status'] for r in bindings], ['ok','nil','no_method','no_method'])
++        self.assertTrue(any(r.get('stage')=='done' for r in rows if r['kind']=='api_audit'))
++
++    def test_replay_client_report_033(self):
++        path = Path(os.environ.get('COMBAT_ANALYST_033_REPORT',
++                                   Path.home() / 'Desktop' / 'AA Addon Reports' / 'Combat Report.jsonl'))
++        if not path.is_file():
++            self.skipTest('Client report is unavailable')
++        with path.open(encoding='utf-8-sig') as file:
++            header, *legacy = map(json.loads, file)
++        if header.get('version')!='0.3.3':
++            self.skipTest('Client report is not version 0.3.3')
++        self.assertEqual(header['rows'], len(legacy))
++        self.assertTrue(all(r['schema']==2 for r in legacy))
++
++        def table(value):
++            if isinstance(value, dict):
++                return self.lua.table_from({k:table(v) for k,v in value.items()})
++            return value
++
++        blades = [r for r in legacy if r['kind']=='gear' and r.get('tooltip',{}).get('evolvingInfo',{}).get('evolveChance')==5]
++        diadem = next(r for r in legacy if r['kind']=='gear' and
++                      r.get('tooltip',{}).get('socketInfo',{}).get('socketItem',{}).get('1')==43537)
++        self.assertTrue(blades)
++        branches = {r['args']['1']:table(r['value']) for r in legacy
++                    if r.get('method')=='GetAbilityActiveSkills' and r.get('status')=='ok'}
++        links = {r['args']['1']:table(r['value']) for r in legacy
++                 if r.get('method')=='GetSynergySkills' and r.get('status')=='ok' and r['args']['2'] is True}
++        self.lua.globals().clientGear = self.lua.table_from({r['slot']:table(r) for r in (blades[0], diadem)})
++        self.lua.globals().clientBranches = self.lua.table_from(branches)
++        self.lua.globals().clientLinks = self.lua.table_from(links)
++        rows = self.run_lua('''
++            X2Equipment.GetEquippedItemType=function(_,i) return clientGear[i] and clientGear[i].item_type or 0 end
++            X2Equipment.GetEquippedItemTooltipInfo=function(_,i) return clientGear[i] and clientGear[i].tooltip end
++            X2Ability.GetAbilityActiveSkills=function(_,branch) return clientBranches[branch] end
++            X2Ability.GetSynergySkills=function(_,id) return clientLinks[id] end
++            tick(2000)
++            for _=1,1000 do tick(16) end
++        ''')
++        self.assertEqual(len([r for r in rows if r['kind']=='skill_catalog' and 'id' in r]), 36)
++        self.assertTrue(any(r['kind']=='gear' and r.get('replace_attempts')==5 for r in rows))
++        self.assertTrue(any(r['kind']=='socket_item' and r.get('item_type')==43537 for r in rows))
++        old_damage = next(r for r in legacy if r['kind']=='event' and r.get('own') and
++                          r.get('event')=='SPELL_DAMAGE' and r.get('amount'))
++        old_start = next(r for r in legacy if r['kind']=='start' and r['fight']==old_damage['fight'])
++        self.lua.globals().clientPlayer = old_start['player']
++        self.lua.globals().clientEvent = self.lua.table_from(
++            {i:old_damage['args'].get(str(i)) for i in range(1, old_damage['argc'] + 1)})
++        self.lua.globals().clientArgc = old_damage['argc']
++        rows = self.run_lua('''
++            X2Unit.UnitName=function(_,who) return who=='player' and clientPlayer or 'Target' end
++            events.COMBAT_MSG(unpack(clientEvent,1,clientArgc))
++            events.LEAVING_WORLD_STARTED()
++        ''')
++        event = next(r for r in rows if r['kind']=='event')
++        for field in ('event','mode','source','target','amount','args'):
++            self.assertEqual(event.get(field), old_damage.get(field))
++
++
+ if __name__=='__main__':
+     unittest.main()
+--- a/README_CombatAnalyst.txt
++++ b/README_CombatAnalyst.txt
+@@ -1,24 +1,36 @@
+-ArcheRage Combat Analyst 0.3.3
++ArcheRage Combat Analyst 0.3.4
++Контрольная точка блока A
+ 
+ УСТАНОВКА
+-Закрой клиент, замени папку Documents\ArcheRage\Addon\ArcheRageCombatAnalyst (CombatAnalyst.lua + toc.g). Запусти игру, включи аддон.
++Закрой клиент и помести CombatAnalyst.lua и toc.g в Documents\ArcheRage\Addon\ArcheRageCombatAnalyst. Запусти игру и включи аддон. Для отката восстанови CombatAnalyst.lua из CombatAnalyst.lua.0.3.3.bak. Копия содержит исходный промежуточный Lua, который уже был помечен как 0.3.4.
+ 
+-ЧТО НОВОГО
+-- Снимок с пустым или неподтверждённым слотом 16 или 17 получает gear_complete=false и не подходит как базовый.
+-- После первого снимка kind=gear пишется только при смене хэша подсказки слота. Актуальное состояние слота — в profile.gear и start.gear; gear_snapshot ссылается на предыдущую запись подсказки в той же сессии. Отдельные строки evolving содержат данные синтеза, если клиент вернул evolvingInfo: опыт, шанс, признак максимальной ступени, эффекты.
+-- В start есть snapshot, gear_complete, gs, hp, max_hp и version. При смене комплекта снимок обновляется перед боем. Для сравнения выбирай записи с gear_complete=true, profile_pending=false и awakening_open=false.
+-- Автоснимок откладывается, пока открыт режим пробуждения. Ручной снимок в нём получает причину manual_awakening_open. Если клиент не сообщил об окне, снимок смены экипировки без меча или щита помечается profile_changed_incomplete. В unavailable перечислены только проверенные отсутствующие методы.
+-- end.damage_in_by_source показывает до 12 групп по силе максимального удара, с суммой, умением и временем пика. Все собранные группы пишутся отдельными строками incoming_summary; точное время каждого попадания — в event.elapsed_ms.
+-- Аудит вне боя читает ветки и их активные умения, связи синергии, состояние и обычные/выбираемые квестовые награды, а также ОР и золото (wallet.money_copper — в меди). В журнале остаются статусы отдельных вызовов. Для квестов используются известные ID и активные задания, распознанные по категории или названию.
+-- materials и material_item содержат остатки в сумке на момент аудита, ручного сохранения и событий окна пробуждения. Строки с одним material_snapshot относятся к строке materials с таким seq. Сравнивай позиции по item_type, чтобы не смешивать разные виды рамианских свитков.
++КНОПКИ
++- «Пауза» завершает текущий бой в журнале и приостанавливает сбор. Повторное нажатие возобновляет сбор.
++- «Сохранить» завершает текущий бой в журнале, записывает checkpoint и запрашивает снимок вне боя. Снимок и справочные данные собираются по кадрам. Дождись появления profile_end и следующих за ним справочных записей в JSONL.
++- «Аудит API (вне боя)» запускает диагностический сбор по кадрам. Запись api_audit со stage=done отмечает завершение. Методы, найденные при перечислении, используются только по явному списку разрешённых чтений.
++- «Ручные поля» открывает редактор. Введи значения после знака = и нажми «Применить». Пустое значение очищает поле. Значения хранятся строками в ArcheRage_CombatAnalyst.settings. При запрете записи в файл они сохраняются до выгрузки аддона, с storage=session в журнале.
+ 
+-КАК ПРОВЕРИТЬ
+-1. Вне боя дважды нажми «Сохранить» с одним комплектом: снимки появятся, новых строк gear во втором не будет.
+-2. Убери меч или щит в окно пробуждения и подожди 5 секунд: автоматического profile_changed быть не должно. Нажми «Сохранить»: снимок должен получить gear_complete=false. Верни предмет, закрой окно и начни бой: start должен ссылаться на снимок с восстановленным комплектом.
+-3. После боя с Гниющим найди end.damage_in_by_source и строки incoming_summary по номеру fight. Сравни event.elapsed_ms события «Жертва» и следующих попаданий по персонажу.
+-4. Прими задания Ирамийского хребта и нажми «Аудит API (вне боя)». В ArcheRage_CombatAnalyst.jsonl проверь quest_reward, wallet, materials и stage=call для X2Ability. Если файл недоступен, аддон использует резерв ADDON:SaveData.
+-5. Для точного расхода нажимай «Сохранить» до и после каждой попытки, если в журнале нет отдельных отметок изменения сумки или результата.
+-6. При запущенном Economist Report Bridge нажми «Боевой отчёт». На рабочем столе в папке AA Addon Reports обновится Combat Report.jsonl. Кнопка не останавливает бой и не заменяет «Сохранить». Отчёт содержит до 3000 последних записей текущей сессии (до 4 МБ); trimmed в первой строке показывает, сколько записей осталось за пределами отчёта.
++РУЧНЫЕ ПОЛЯ И ПРИВЯЗКИ
++- heir_level — героический уровень.
++- epherund — выбранный Эфе'рунд.
++- branch_points — очки веток в удобном текстовом формате.
++- labor — ОР. Можно указать текущее и максимальное значения через дробь.
++- gold — золото. Указывай единицу явно, например «120 з.» или «1200000 меди».
++- hotkey_action и hotkey_button — внутреннее имя действия и кнопки. hotkey_option и hotkey_arg — числовые параметры действия, если они для него нужны. При заданном имени читаются индексы 1 и 2. Для перечитывания нажми «Сохранить» вне боя.
+ 
+-ОГРАНИЧЕНИЯ
+-Доступность методов и событий зависит от клиента; перечень квестов не заменяет полный каталог. Связи синергии не доказывают, что умение изучено. Материалы распознаются по русским названиям; не используй status=partial для вывода о нулевом остатке. Быстрые события обновления сумки могут объединиться в один снимок. Источник входящего урона берётся из COMBAT_MSG; если клиент его не передал, строка получает source_unknown=true.
++Если редактор недоступен, аддон запишет manual со status=ui_unavailable. Можно создать ArcheRage_CombatAnalyst.settings в рабочем каталоге аддона. Используй одну строку key=value на поле. Файл читается при загрузке. Изменения попадают в строки manual со временем ms. Очистка имеет status=cleared.
++
++ЗАПИСИ SCHEMA 2
++- gear и evolving содержат replace_attempts из evolvingInfo.evolveChance. Исходная структура сохраняется в tooltip и evolvingInfo соответственно. Неизменившаяся запись gear доступна по profile.gear[слот].gear_snapshot.
++- gear.maxSocket содержит число из socketInfo.maxSocket. socket_item содержит номер слота экипировки, индекс гнезда, item_type, имя при наличии и статус запроса. Для гнезда с нулевым ID строка пропускается.
++- skill_catalog содержит умения веток 1, 3 и 5 и поля X2Skill.Info. Описание ограничено 512 символами. При изменении каталога строки получают общий catalog_hash. Для ветки без списка записывается статус.
++- synergy_map содержит ID и имена связанных умений. Длинные списки разделены по part и parts, подтверждённый пустой список получает empty=true.
++- skill_state содержит статус подсказки, признак активности ветки и счётчики событий изучения. learned заполняется при явном логическом isLearned в подсказке. При остальных ответах status=unknown.
++- hotkey_binding содержит ответ чтения или статус, например no_selection, no_method или nil. Используются X2Hotkey.GetOptionBinding и GetOptionBindingButton.
++- profile.unavailable содержит только методы X2Unit, для которых проверка доступа вернула no_method.
++
++ПРОВЕРКА В КЛИЕНТЕ
++Вне боя нажми «Сохранить». Проверь ArcheRage_CombatAnalyst.jsonl на записи gear, evolving, socket_item, skill_catalog, synergy_map и skill_state. Повтори сохранение с прежним комплектом и каталогом. Проверь, что новые строки gear и skill_catalog появляются при изменении соответствующих данных. Введи ОР, примени настройку и проверь manual. Задай известное внутреннее имя привязки и проверь hotkey_binding.
++
++СТАТУС СОВМЕСТИМОСТИ
++В исходном Lua для этой контрольной точки отсутствовали обработчики окна пробуждения, кнопка «Боевой отчёт» для Report Bridge и реализация записей материалов, заданий, кошелька и входящих сводок из клиентского 0.3.3. Проверка полного набора тестов остаётся красной. Синтаксис Lua 5.1 и тесты блока A прошли локально, в том числе воспроизведение данных из клиентского JSONL 0.3.3. Блоки B–E и измерение задержек в клиенте остаются впереди.
+--- a/ArcheRage_Addon_Changes.txt
++++ b/ArcheRage_Addon_Changes.txt
+@@ -1,3 +1,11 @@
++ArcheRage Combat Analyst 0.3.4 — блок A
++
++- Добавлены replace_attempts, maxSocket, socket_item, skill_catalog, synergy_map, skill_state, manual и hotkey_binding. Схема 2. toc.g прежний.
++- Чтение экипировки и справочных данных вынесено в пошаговый сбор вне боя. Аудит вызывает только явно перечисленные методы. profile.unavailable содержит проверенные no_method.
++- Создана побайтовая резервная копия исходного промежуточного Lua CombatAnalyst.lua.0.3.3.bak. В исходнике уже стояла версия 0.3.4. Рабочая папка без Git.
++- Локально проверены синтаксис Lua 5.1, три теста блока A и воспроизведение справочных данных из 2319 строк клиентского отчёта 0.3.3. Исходные четыре теста падали до правок и пока не проходят. Три зависят от отсутствующих обработчиков пробуждения и экспорта. Тест снимков также требует учитывать сбор по кадрам.
++- В клиенте предстоит проверить редактор, сохранение настроек, ответы новых запросов API и длительность кадров. Блоки B–E отложены до следующих контрольных точек.
++
+ ArcheRage Economist 4.7.0 — 2026-12-20
+ 
+ - Добавлены AED DIAG_WALLET и WALLET source=client/manual. Используются только прежние методы X2Util/X2Player под pcall; при неполном клиентском ответе доступны сохранённые ручные поля золота в меди и ОР текущее/макс.

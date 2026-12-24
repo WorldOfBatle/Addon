@@ -1,0 +1,633 @@
+-- ArcheRage Combat Analyst 0.3.4 | independent, read-only collector
+local VERSION = '0.3.4'
+local unpack = unpack or table.unpack
+local FILE = 'ArcheRage_CombatAnalyst.jsonl'
+local KEY = 'combat_analyst_recovery_v2'
+local IDLE_MS, SAMPLE_MS, FLUSH_MS = 10000, 250, 2000
+local MAX_QUEUE, MAX_FIGHT_EVENTS = 3000, 30000
+local clock, lastSample, lastFlush, serial = 0, 0, 0, 0
+local active, previous, frame, status, lastError
+local armed, subscribed = true, false
+local probes = 0
+local queue, lost, recoveryIndex = {}, 0, 0
+local manual={}
+
+local diagnostics = {}
+local function safe(fn)
+    local ok, a = pcall(fn)
+    if ok then return a end
+    return nil
+end
+local function api(obj, name, ...)
+    local args = {...}
+    return safe(function() return obj[name](obj, unpack(args)) end)
+end
+-- All writes are confined to the addon's own relative report or own saved-data key.
+local function quote(s)
+    return '"' .. tostring(s):gsub('[%z\1-\31\\"]', function(c)
+        if c == '\\' then return '\\\\' end
+        if c == '"' then return '\\"' end
+        return string.format('\\u%04x', string.byte(c))
+    end) .. '"'
+end
+local function scalar(v)
+    local t = type(v)
+    if t == 'string' then return #v <= 4096 and v or '[oversize string omitted]' end
+    if t == 'number' and v == v and math.abs(v) < math.huge then return v end
+    if t == 'boolean' then return v end
+    if t ~= 'nil' then return '[' .. t .. ' omitted]' end
+end
+local function json(v, depth)
+    depth = depth or 0
+    local t = type(v)
+    if t == 'string' then return quote(v) end
+    if t == 'number' then return v==v and math.abs(v)<math.huge and (tostring(v):gsub(',', '.')) or 'null' end
+    if t == 'boolean' then return tostring(v) end
+    if t ~= 'table' or depth > 8 then return 'null' end
+    local parts = {}
+    for k, item in pairs(v) do
+        parts[#parts+1] = quote(k) .. ':' .. json(item, depth+1)
+    end
+    table.sort(parts)
+    return '{' .. table.concat(parts, ',') .. '}'
+end
+local session = safe(function() return os.date('%Y%m%d-%H%M%S') end) or 'time-unavailable'
+local function put(r)
+    serial = serial + 1
+    r.seq, r.session, r.ms, r.schema = serial, session, math.floor(clock), 2
+    if #queue >= MAX_QUEUE then lost = lost + 1; return end
+    local line=json(r)
+    if #line>11500 then
+        lost=lost+1
+        line=json({kind='oversize',seq=serial,session=session,ms=math.floor(clock),schema=2,original=r.kind,slot=r.slot,bytes=#line})
+    end
+    queue[#queue+1] = line
+end
+local function flush()
+    if #queue == 0 then return true end
+    local data = table.concat(queue, '\n') .. '\n'
+    local ok, err = pcall(function()
+        local f, why = io.open(FILE, 'a')
+        if not f then error(why or 'open failed') end
+        local w, e = f:write(data)
+        local c, ce = f:close()
+        if not w or not c then error(e or ce or 'write failed') end
+    end)
+    if ok then queue = {}; lastError = nil; return true end
+    lastError = tostring(err)
+    -- Independent packet keys. Use only native SaveData when the file is unavailable.
+    local sent=0
+    local packets,size,failed={},0,false
+    local function send()
+        if #packets==0 then return true end
+        local key=KEY..'_'..(recoveryIndex%64)
+        local success,result=pcall(function() return ADDON:SaveData(key,{packets=packets}) end)
+        if not success or result==false then return false end
+        recoveryIndex=recoveryIndex+1; packets={}; size=0
+        return true
+    end
+    for i,line in ipairs(queue) do
+        if size+#line>12000 and #packets>0 then
+            if not send() then failed=true; break end
+            sent=i-1
+        end
+        packets[#packets+1]='ACA02_'..line:gsub('.',function(c) return string.format('%02X',string.byte(c)) end)..'_END02'
+        size=size+#line
+    end
+    if not failed then
+        if send() then sent=#queue end
+    end
+    local rest={}
+    for i=sent+1,#queue do rest[#rest+1]=queue[i] end
+    queue=rest
+    return false
+end
+local function unit(method, who, extra)
+    local v=scalar(api(X2Unit, method, who, extra))
+    if method=='UnitHealth' or method=='UnitMaxHealth' or method=='UnitMana' or method=='UnitMaxMana' or method=='UnitGearScore' then return tonumber(v) end
+    return v
+end
+local function readState()
+    return {player=unit('UnitName','player'), hp=unit('UnitHealth','player'),
+        max_hp=unit('UnitMaxHealth','player'), mp=unit('UnitMana','player'),
+        max_mp=unit('UnitMaxMana','player'), target=unit('UnitName','target'),
+        target_id=unit('GetUnitId','target'), target_hp=unit('UnitHealth','target'),
+        target_max_hp=unit('UnitMaxHealth','target'), in_combat=scalar(api(X2Player,'PlayerInCombat'))}
+end
+-- Read-only allowlist. No calls to functions listed as unavailable.
+local function compact(v,b,depth)
+    if type(v)~='table' then
+        if type(v)=='string' and #v>512 then b.cut=true; return '[long string]' end
+        return scalar(v)
+    end
+    if depth>=4 or b[v] then b.cut=true; return '[depth/cycle]' end
+    b[v]=true
+    local out={}
+    for k,item in pairs(v) do
+        if b.left<=0 then b.cut=true; break end
+        b.left=b.left-1
+        if type(k)=='string' or type(k)=='number' then
+            local key=tostring(k)
+            if #key<=80 and not key:lower():find('account') then out[key]=compact(item,b,depth+1) end
+        end
+    end
+    b[v]=nil
+    return out
+end
+local function read(obj,name,...)
+    if obj==nil then return 'no_api' end
+    local fn=safe(function() return obj[name] end)
+    if type(fn)~='function' then return 'no_method' end
+    local ok,v=pcall(fn,obj,...)
+    if not ok then return 'error' end
+    if v==nil then return 'nil' end
+    local budget={left=150}
+    local good,data=pcall(compact,v,budget,0)
+    if not good then return 'format_error' end
+    return 'ok',data,budget.cut
+end
+local slots={}
+local snapshotId, snapshotPlayer, nextScan=0,nil,1500
+local seenSkills, skillCount, callbacks={},0,{}
+local function parseSocketInfo(socketInfo)
+    if type(socketInfo)~='table' then return nil end
+    local sockets={}
+    for slot,info in pairs(socketInfo) do
+        if type(info)=='table' then
+            local slotNum=integer(slot)
+            if slotNum and slotNum>0 then
+                local socketData={slot=slotNum,items={}}
+                for idx,itemId in pairs(info) do
+                    if type(itemId)=='number' and itemId>0 then
+                        local st,item=read(X2Item,'GetItemInfoByType',itemId)
+                        socketData.items[idx]={id=itemId,id_status=st,name=st=='ok' and compact(item,{left=30},0) or nil}
+                    end
+                end
+                if #socketData.items>0 then sockets[slotNum]=socketData end
+            end
+        end
+    end
+    return #sockets>0 and sockets or nil
+end
+
+local recent, effects={},{}
+local function observe(who,what,force)
+    local key=who..what
+    local method='Unit'..what
+    local state,count=read(X2Unit,method..'Count',who)
+    local id=who=='target' and (unit('GetUnitId',who) or unit('UnitName',who)) or nil
+    local row={kind='effects',unit=who,group=what,status=state,count=count,target_id=id,items={}}
+    if state=='ok' and type(count)=='number' and count>=0 then
+        row.limited=count>32
+        for i=1,math.min(32,count) do
+            local a,t=read(X2Unit,method..'Tooltip',who,i)
+            local d,e=read(X2Unit,method,who,i)
+            t=type(t)=='table' and t or {}
+            e=type(e)=='table' and e or {}
+            row.items[i]={name=scalar(t.name or e.name),id=scalar(e.buff_id or e.buffId or e.id or t.buffType),
+                stack=scalar(t.stack or e.stack),path=scalar(e.path),tooltip=a,detail=d}
+        end
+    end
+    local signature=json(row)
+    if force or effects[key]~=signature then
+        effects[key]=signature
+        row.fight=active and active.id
+        row.snapshot=snapshotId
+        put(row)
+    end
+end
+local function auras(force)
+    for _,who in ipairs({'player','target'}) do
+        for _,what in ipairs({'Buff','DeBuff'}) do safe(function() observe(who,what,force) end) end
+    end
+end
+local dirtyAt
+local function snapshot(s,why)
+    dirtyAt=nil
+    snapshotId=snapshotId+1
+    snapshotPlayer=s.player
+    put({kind='profile',snapshot=snapshotId,reason=why,state=s,callbacks=callbacks,
+        unavailable='not queried: UnitAttr, UnitModifierInfo, UnitDPSInfo, UnitCriticalInfo, UnitDefensivePower, UnitMagicResistPower, UnitHeirLevel, heir selection, learned skill list'})
+    local function field(obj,name,...)
+        local st,v,cut=read(obj,name,...)
+        put({kind='field',snapshot=snapshotId,method=name,status=st,value=v,limited=cut})
+    end
+    field(X2Unit,'UnitLevel','player')
+    field(X2Unit,'UnitGearScore','player',false)
+    field(X2Unit,'UnitHealthInfo','player')
+    field(X2Unit,'UnitManaInfo','player')
+    -- 0.3.1: confirmed by the 0.3.0 audit. UnitInfo = final stats (attack, crit, penetration, block...),
+    -- UnitModifierInfo = raw modifiers, GetActiveAbility = specialization levels.
+    field(X2Unit,'UnitInfo','player')
+    field(X2Unit,'UnitModifierInfo','player')
+    field(X2Ability,'GetAllMyActabilityInfos')
+    field(X2Unit,'GetTargetAbilityTemplates','player')
+    field(X2Ability,'GetActiveAbility')
+    field(X2Player,'PlayerInCombat')
+    local labels={}
+    for k,v in pairs(slots) do if type(v)=='number' then labels[v]=k end end
+    local function gear(i)
+        local st,id=read(X2Equipment,'GetEquippedItemType',i)
+        local ts,t,cut=read(X2Equipment,'GetEquippedItemTooltipInfo',i,false)
+        put({kind='gear',snapshot=snapshotId,slot=i,label=labels[i],id_status=st,item_type=id,
+            status=ts,tooltip=t,limited=cut})
+    end
+    if X2Equipment then
+        for i=1,19 do gear(i) end
+        for i in pairs(labels) do if i<1 or i>19 then gear(i) end end
+    else put({kind='gear',snapshot=snapshotId,status='no_api'}) end
+    auras(true)
+    put({kind='profile_end',snapshot=snapshotId,loss=lost})
+end
+local function scan(s,why)
+    local ok=pcall(snapshot,s,why)
+    if not ok then put({kind='profile_error',snapshot=snapshotId}) end
+    flush()
+end
+local function skill(id,name)
+    if type(id)~='number' or id<=0 or id~=math.floor(id) or id>2147483647 or seenSkills[id] or skillCount>=64 then return end
+    seenSkills[id]=true; skillCount=skillCount+1
+    local st,v,cut=read(X2Skill,'Info',id)
+    local ok,cd=read(X2Skill,'GetCooldown',id,true)
+    put({kind='observed_skill',fight=active.id,id=id,name=scalar(name),status=st,info=v,limited=cut,
+        cooldown_status=ok,cooldown_first_return=cd})
+end
+
+-- Only use numeric health pairs from the same observation.
+local function health(h,m)
+    if not active or not h or not m or m<=0 or h<0 then return end
+    local pct=math.floor(h*10000/m+0.5)/100
+    if not active.low or pct<active.low then
+        active.low=pct; active.low_ms=math.floor(clock-active.begin)
+    end
+    if not active.min_hp or h<active.min_hp then active.min_hp=h end
+end
+local function sample(s)
+    if not active then return end
+    local row={kind='sample',fight=active.id}
+    for k,v in pairs(s) do row[k]=v end
+    health(s.hp,s.max_hp)
+    if s.target_id and s.target_id~=active.focus then
+        active.focus=s.target_id; row.focus_changed=true
+    end
+    put(row)
+end
+local nextFight = 0
+local function start(player, why)
+    nextFight = nextFight+1
+    active={id=nextFight, player=player, begin=clock, last=clock, outgoing=0, incoming=0, given=0, healing=0, events=0, unparsed=0, dropped=0,
+        targets={}, distinct=0, gaps=0, max_dt=0, missing=0, unknownIds=0}
+    local r={kind='start',fight=active.id,player=player,reason=why,gs=unit('UnitGearScore','player',false),level=unit('UnitLevel','player')}
+    if previous then r.prior=previous; r.prior_age_ms=math.floor(clock-lastSample) end
+    r.snapshot=snapshotId; r.profile_pending=dirtyAt~=nil
+    put(r); sample(readState())
+    for _,row in ipairs(recent) do
+        if clock-row.observed_ms<=10000 then row.fight=active.id; row.before_first_hit=true; put(row)
+            if row.kind=='precast' then safe(function() skill(row.ability_id,row.ability) end) end
+        end
+    end
+    recent={}; auras(true)
+end
+local function finish(reason)
+    if not active then return end
+    local a=active
+    local s=readState(); sample(s)
+    local ms=math.max(0, a.last-a.begin)
+    for id,t in pairs(a.targets) do
+        put({kind='target_summary',fight=a.id,target_key=id,target=t.name,first_ms=t.first,last_ms=t.last,
+             logged_damage=t.damage,hits=t.hits})
+    end
+    put({kind='end',fight=a.id,reason=reason,first_to_last_ms=math.floor(ms),observed_ms=math.floor(clock-a.begin),
+        damage_out=a.outgoing,damage_in=a.incoming,heal_out=a.given,callbacks=callbacks,heal_received=a.healing,min_hp=a.min_hp,
+        min_hp_pct=a.low,min_hp_at_ms=a.low_ms,max_update_ms=a.max_dt,updates_over_150ms=a.gaps,
+        damage_target_keys=a.distinct,damage_without_key=a.missing,skill_id_unknown=a.unknownIds,
+        events=a.events,unparsed=a.unparsed,dropped=a.dropped,queue_loss_total=lost,
+        dps=ms>0 and math.floor(a.outgoing*1000/ms+0.5) or nil,final=s})
+    active=nil; flush()
+end
+local function onCombat(...)
+    if not armed then return end
+    callbacks.COMBAT_MSG=(callbacks.COMBAT_MSG or 0)+1
+    local n=select('#',...)
+    local dest,event,source,target,abilityId,abilityName,damageType,effectType=...
+    local player=unit('UnitName','player')
+    if active and active.player~=player and type(player)=='string' then finish('character_changed') end
+    if type(player)~='string' or player=='' then return end
+    local own=(source==player or target==player)
+    if probes<8 then
+        probes=probes+1
+        put({kind='probe',event=scalar(event),argc=n,source_type=type(source),target_type=type(target),own=own})
+    end
+    if not active and not own then return end
+    if active and not own and target~=unit('UnitName','target') and source~=unit('UnitName','target') then return end
+    local amount, mode, result
+    if event=='SPELL_HEALED' then mode='heal'; amount=tonumber(effectType)
+    elseif event=='SPELL_DAMAGE' or event=='SPELL_DOT_DAMAGE' then mode='damage'; amount=tonumber(effectType)
+    elseif event=='MELEE_DAMAGE' then mode='damage'; amount=tonumber(abilityId)
+    elseif event=='SPELL_MISSED' then mode='miss'; result=effectType
+    elseif event=='MELEE_MISSED' then mode='miss'; result=abilityId
+    elseif event=='SPELL_CAST_START' or event=='SPELL_CAST_SUCCESS' then mode='cast'
+    elseif event=='SPELL_AURA_APPLIED' or event=='SPELL_AURA_REMOVED' then mode='aura' end
+    local hit=mode=='damage' or mode=='miss'
+    if not active and not hit then
+        if mode=='cast' and source==player and event=='SPELL_CAST_SUCCESS' then
+            local row={kind='precast',observed_ms=math.floor(clock),ability=scalar(abilityName),ability_id=scalar(abilityId)}
+            recent[#recent+1]=row; if #recent>48 then table.remove(recent,1) end
+        end
+        local args={}
+        for i=1,math.min(n,64) do args[tostring(i)]=scalar(select(i,...)) end
+        put({kind='context',event=scalar(event),mode=mode,args=args,source=scalar(source),target=scalar(target),ability=scalar(abilityName),amount=amount})
+        return
+    end
+    if not active then
+        local hp=unit('UnitHealth','player')
+        if hp==0 and previous and previous.hp==0 then return end
+        start(player,'own_hit_or_miss')
+    end
+    if own and hit then active.last=clock end
+    active.events=active.events+1
+    if amount and amount==amount and math.abs(amount)<math.huge then
+        amount=math.abs(amount)
+        if mode=='damage' then
+            if source==player then active.outgoing=active.outgoing+amount end
+            if target==player then active.incoming=active.incoming+amount end
+        elseif mode=='heal' then
+            if target==player then active.healing=active.healing+amount end
+            if source==player then active.given=active.given+amount end
+        end
+    elseif not mode or mode=='damage' or mode=='heal' then active.unparsed=active.unparsed+1; amount=nil end
+    if source==player and (mode=="damage" or mode=="heal" or mode=="cast") and type(event)=='string' and event:find('SPELL_',1,true)==1 then safe(function() skill(abilityId,abilityName) end) end
+    local hp,mh,key,aid
+    if target==player and (hit or mode=='heal') then
+        hp=unit('UnitHealth','player'); mh=unit('UnitMaxHealth','player')
+        health(hp,mh)
+    end
+    if type(event)=='string' and event:sub(1,6)=='SPELL_' and type(abilityId)=='number' and abilityId>0 then aid=abilityId end
+    if source==player and target~=player and mode=='damage' and amount and amount>0 then
+        if event=='SPELL_DAMAGE' or event=='SPELL_DOT_DAMAGE' then
+            if not aid then active.unknownIds=active.unknownIds+1 end
+        end
+        if (type(dest)=='string' or type(dest)=='number') and dest~='' and dest~=0 and dest~='0' then
+            key=tostring(dest)
+            local t=active.targets[key]
+            if not t and active.distinct<128 then
+                t={first=math.floor(clock-active.begin),damage=0,hits=0,name=scalar(target)}
+                active.targets[key]=t; active.distinct=active.distinct+1
+            end
+            if t then
+                t.last=math.floor(clock-active.begin); t.damage=t.damage+amount; t.hits=t.hits+1
+            else active.missing=active.missing+1 end
+        else active.missing=active.missing+1 end
+    end
+    if active.events<=MAX_FIGHT_EVENTS then
+        local raw={}
+        for i=1,math.min(n,64) do raw[tostring(i)]=scalar(select(i,...)) end
+        put({kind='event',fight=active.id,elapsed_ms=math.floor(clock-active.begin),
+            player_hp=hp,player_max_hp=mh,damage_target_key=key,ability_id=aid,argc=n,args=raw,event=scalar(event),source=scalar(source),target=scalar(target),
+            ability=scalar(abilityName),amount=amount,mode=mode,result=scalar(result),own=own})
+    else active.dropped=active.dropped+1 end
+end
+-- 0.3.0: one-shot API audit. Read-only: only lists method names and calls
+-- documented/known getters with the 'player' unit. Output goes to the same JSONL.
+local auditRuns = 0
+local function audit()
+    if active then put({kind='api_audit',stage='skipped',reason='in_combat'}); return false end
+    auditRuns = auditRuns + 1
+    local run = auditRuns
+    -- Stage 1: try to import API ids so more X2* tables become visible.
+    local imported = {}
+    for id = 1, 60 do
+        local ok, res = pcall(function() return ADDON:ImportAPI(id) end)
+        if ok and res ~= false then imported[#imported+1] = id end
+    end
+    put({kind='api_audit',stage='imports',run=run,ok_ids=imported})
+    -- Stage 2: list public method names of every X2* table (names only, no calls).
+    local objects = {}
+    safe(function()
+        for k, v in pairs(_G) do
+            if type(k) == 'string' and k:match('^X2%w+$') and type(v) == 'table' then objects[#objects+1] = k end
+        end
+    end)
+    table.sort(objects)
+    put({kind='api_audit',stage='objects',run=run,names=objects})
+    for _, name in ipairs(objects) do
+        local methods = {}
+        safe(function()
+            for m, f in pairs(_G[name]) do
+                if type(m) == 'string' and type(f) == 'function' and #m <= 64 then methods[#methods+1] = m end
+            end
+        end)
+        table.sort(methods)
+        -- Split long lists so every record stays under the line size limit.
+        local part, chunk = 1, {}
+        for i, m in ipairs(methods) do
+            chunk[#chunk+1] = m
+            if #chunk >= 60 or i == #methods then
+                put({kind='api_audit',stage='methods',run=run,object=name,part=part,total=#methods,methods=chunk})
+                part = part + 1; chunk = {}
+            end
+        end
+    end
+    -- Stage 3: documented/known getters. Arguments are only 'player' or small ids.
+    local function try(obj, objName, method, ...)
+        local st, v, cut = read(obj, method, ...)
+        put({kind='api_audit',stage='call',run=run,object=objName,method=method,
+            args={...},status=st,value=v,limited=cut})
+    end
+    local tried = {}
+    local unitCalls = {'UnitAttr','UnitModifierInfo','UnitDPSInfo','UnitCriticalInfo','UnitDefensivePower',
+        'UnitMagicResistPower','UnitHeirLevel','UnitLevel','UnitHealthInfo','UnitManaInfo','UnitGearScore',
+        'UnitClass','UnitRace','UnitGender','UnitExp','UnitMaxExp','UnitInfo','UnitAbilityInfo','UnitHeirSkillInfo',
+        'GetTargetAbilityTemplates','GetCurrentZoneGroup'}
+    if X2Unit then
+        for _, m in ipairs(unitCalls) do tried[m] = true; try(X2Unit, 'X2Unit', m, 'player') end
+        -- Any other read-only Unit* query that exists in this client, 'player' argument only.
+        local extra = {}
+        safe(function()
+            for m, f in pairs(X2Unit) do
+                if type(m) == 'string' and type(f) == 'function' and not tried[m] and m:match('^Unit') and
+                    not m:find('Buff') and not m:find('DeBuff') and not m:find('Tooltip') then
+                    extra[#extra+1] = m
+                end
+            end
+        end)
+        table.sort(extra)
+        for i = 1, math.min(80, #extra) do try(X2Unit, 'X2Unit', extra[i], 'player') end
+    else put({kind='api_audit',stage='call',run=run,object='X2Unit',status='no_api'}) end
+    if X2Ability then
+        try(X2Ability, 'X2Ability', 'GetActiveAbility')
+        for i = 1, 14 do try(X2Ability, 'X2Ability', 'IsActiveAbility', i) end
+        try(X2Ability, 'X2Ability', 'GetAllMyActabilityInfos')
+    end
+    if X2Player then try(X2Player, 'X2Player', 'PlayerInCombat') end
+    -- Heir/Ephe'rune and other skill-set getters: only no-argument names containing known keywords.
+    for _, objName in ipairs({'X2HeirSkill','X2Ability','X2Skill','X2Hero','X2Equipment','X2Item'}) do
+        local obj = _G[objName]
+        if type(obj) == 'table' then
+            local names = {}
+            safe(function()
+                for m, f in pairs(obj) do
+                    if type(m) == 'string' and type(f) == 'function' and (m:match('^GetMy') or m:match('^GetLearned') or
+                        m:match('^GetAll') or m:match('^GetCurrent') or m:match('^GetActive') or m:match('^GetSelected')) and
+                        not m:find('Tooltip') then names[#names+1] = m end
+                end
+            end)
+            table.sort(names)
+            for i = 1, math.min(30, #names) do
+                if not (objName == 'X2Ability' and (names[i] == 'GetActiveAbility' or names[i] == 'GetAllMyActabilityInfos')) then
+                    try(obj, objName, names[i])
+                end
+            end
+        end
+    end
+    -- Stage 4: item detail for gear slots (awakening, synthesis, engravings if the client exposes them).
+    if X2Equipment then
+        for i = 1, 19 do
+            local st, t, cut = read(X2Equipment, 'GetEquippedItemTooltipInfo', i, false)
+            put({kind='api_audit',stage='gear_full',run=run,slot=i,status=st,tooltip=t,limited=cut})
+        end
+    end
+    put({kind='api_audit',stage='done',run=run,loss=lost})
+    flush()
+    return true
+end
+local lastAura=-1000
+local function tick(dt)
+    if type(dt)~='number' or dt~=dt or dt<0 or dt>=math.huge then return end
+    clock=clock+dt
+    if active then
+        active.max_dt=math.max(active.max_dt,dt)
+        if dt>150 then
+            active.gaps=active.gaps+1
+            if active.gaps<=30 then put({kind='update_gap',fight=active.id,dt_ms=dt}) end
+        end
+    end
+    if clock-lastSample >= (active and SAMPLE_MS or 500) then
+        lastSample=clock
+        local s=readState()
+        if active then
+            if s.player and s.player~=active.player then finish('character_changed')
+            elseif type(s.hp)=='number' and s.hp==0 and type(s.max_hp)=='number' and s.max_hp>0 then finish('hp_zero_observed')
+            elseif clock-active.last>=IDLE_MS then finish('idle_10s')
+            else sample(s) end
+        end
+        if armed and active and clock-lastAura>=500 then
+            lastAura=clock; auras(false)
+        elseif armed and not active and s.player and s.player~='' and s.in_combat~=true and clock>=nextScan and (snapshotPlayer~=s.player or (dirtyAt and clock>=dirtyAt)) then
+            nextScan=clock+5000; scan(s,dirtyAt and 'profile_changed' or 'automatic')
+        end
+        previous=s
+        if status then safe(function()
+            local msg=not armed and 'Пауза' or (active and ('Бой: '..active.events..' событий') or ('Снимков '..snapshotId..' | Боев '..nextFight))
+            if not s.player then msg='Нет данных персонажа' end
+            if not subscribed then msg='Ошибка COMBAT_MSG' end
+            if lost>0 then msg=msg..' | Потери '..lost end
+            if lastError then msg=msg..(#queue>0 and ' | Сбой записи' or ' | Резерв') end
+            status:SetText(msg)
+        end) end
+    end
+    if clock-lastFlush>=FLUSH_MS then lastFlush=clock; flush() end
+end
+local function init()
+    for _,id in ipairs({3,13,35}) do
+        local ok,result=pcall(function() return ADDON:ImportAPI(id) end)
+        diagnostics['import_'..id]=ok and result~=false
+    end
+    slots={
+    HEAD=ES_HEAD,NECK=ES_NECK,CHEST=ES_CHEST,WAIST=ES_WAIST,LEGS=ES_LEGS,HANDS=ES_HANDS,
+    FEET=ES_FEET,ARMS=ES_ARMS,BACK=ES_BACK,EAR_1=ES_EAR_1,EAR_2=ES_EAR_2,
+    FINGER_1=ES_FINGER_1,FINGER_2=ES_FINGER_2,MAINHAND=ES_MAINHAND,OFFHAND=ES_OFFHAND,
+    RANGED=ES_RANGED,MUSICAL=ES_MUSICAL,UNDERPANTS=ES_UNDERPANTS,UNDERSHIRT=ES_UNDERSHIRT,COSPLAY=ES_COSPLAY}
+    local unitType=(API_TYPE and API_TYPE.UNIT and API_TYPE.UNIT.id) or 42
+    if unitType then diagnostics.unit_import=pcall(function() ADDON:ImportAPI(unitType) end) end
+    diagnostics.player_import=pcall(function() ADDON:ImportAPI(32) end)
+    -- Numeric IDs cross-checked against the RU addon reference: window, label, button, drawable, color, text style.
+    for _,v in ipairs({0,1,2,6,7,13}) do
+        local ok=pcall(function() ADDON:ImportObject(v) end)
+        diagnostics['object_'..v]=ok
+    end
+    local event=(UIEVENT_TYPE and UIEVENT_TYPE.COMBAT_MSG) or 'COMBAT_MSG'
+    local ok,res=pcall(function() return UIParent:SetEventHandler(event,onCombat) end)
+    subscribed=ok and res~=false
+    diagnostics.event_registered=subscribed
+    -- These events are diagnostic only. Their positional arguments are not interpreted.
+    for _,name in ipairs({'SPELLCAST_START','SPELLCAST_STOP','SPELLCAST_SUCCEEDED','UNIT_DEAD','UNIT_DEAD_NOTICE','UNIT_COMBAT_STATE_CHANGED','BUFF_UPDATE','DEBUFF_UPDATE','UNIT_EQUIPMENT_CHANGED','ABILITY_CHANGED','SKILL_LEARNED','HEIR_SKILL_LEARN','LEVEL_CHANGED'}) do
+        local eventName=name
+        local eok,eres=pcall(function() return UIParent:SetEventHandler(eventName,function(...)
+            if not armed then return end
+            callbacks[eventName]=(callbacks[eventName] or 0)+1
+            if eventName=='UNIT_EQUIPMENT_CHANGED' or eventName=='ABILITY_CHANGED' or eventName=='SKILL_LEARNED' or eventName=='HEIR_SKILL_LEARN' then
+                dirtyAt=clock+2000
+                seenSkills={}; skillCount=0
+            end
+            if not active and not eventName:find('SPELLCAST',1,true) then return end
+            local raw,n={},select('#',...)
+            for i=1,math.min(n,64) do raw[tostring(i)]=scalar(select(i,...)) end
+            local row={kind='aux',observed_ms=math.floor(clock),event=eventName,argc=n,args=raw}
+            if active then row.fight=active.id; put(row)
+            else recent[#recent+1]=row; if #recent>48 then table.remove(recent,1) end end
+        end) end)
+        diagnostics[eventName]=eok and eres~=false
+    end
+    local lok,lres=pcall(function() return UIParent:SetEventHandler('LEAVING_WORLD_STARTED',function() finish('leaving_world'); flush() end) end)
+    diagnostics.leaving_world=lok and lres~=false
+    diagnostics.unit_name_available=type(unit('UnitName','player'))=='string'
+    put({kind='load',version=VERSION,diagnostics=diagnostics,scope='own events + nearby combat events only during active fight',timing='UI OnUpdate dt assumed milliseconds'})
+    flush()
+    -- Use a native top-level widget, no shared globals dependency.
+    frame=UIParent:CreateWidget('window','ArcheRageCombatAnalystWindow','UIParent')
+    frame:SetExtent(340,124); frame:AddAnchor('TOPLEFT','UIParent',80,240)
+    frame:Show(true)
+    local tickFailed=false
+    frame:SetHandler('OnUpdate',function(self,dt)
+        local pass=pcall(tick,dt)
+        if not pass and not tickFailed then tickFailed=true; put({kind='tick_error'}); flush() end
+    end)
+    -- Cosmetic failure must not stop recording and periodic saving.
+    safe(function()
+        frame:EnableDrag(true)
+        frame:SetHandler('OnDragStart',function(self) self:StartMoving(); return true end)
+        frame:SetHandler('OnDragStop',function(self) self:StopMovingOrSizing() end)
+        local bg=frame:CreateColorDrawable(0.06,0.09,0.13,0.92,'background')
+        bg:AddAnchor('TOPLEFT',frame,0,0); bg:AddAnchor('BOTTOMRIGHT',frame,0,0)
+    end)
+    local uiOK,uiErr=pcall(function()
+        local title=frame:CreateChildWidget('label','ACA_Title',0,true)
+        title:SetExtent(324,22); title:AddAnchor('TOPLEFT',frame,8,4); title:SetText('Combat Analyst '..VERSION); title:Show(true)
+        safe(function() title.style:SetColor(1,1,1,1); title.style:SetFontSize(15) end)
+        status=frame:CreateChildWidget('label','ACA_Status',0,true)
+        status:SetExtent(324,22); status:AddAnchor('TOPLEFT',frame,8,28); status:SetText('Ожидание боя'); status:Show(true)
+        safe(function() status.style:SetColor(0.8,0.9,1,1); status.style:SetFontSize(13) end)
+        local function button(id,text,x,cb,y,w)
+            local b=frame:CreateChildWidget('button',id,0,true)
+            b:SetExtent(w or 150,28); b:AddAnchor('TOPLEFT',frame,x,y or 56); b:SetText(text)
+            safe(function() b:SetStyle('text_default') end)
+            b:SetHandler('OnClick',cb); b:Show(true); return b
+        end
+        local pause
+        pause=button('ACA_Pause','Пауза',8,function()
+            if armed then finish('manual_pause'); recent={}; armed=false else armed=true end
+            pause:SetText(armed and 'Пауза' or 'Продолжить')
+        end)
+        button('ACA_Save','Сохранить',174,function() if active then finish('manual_save') end
+            local s=readState()
+            if s.player and s.in_combat~=true then scan(s,'manual') end
+            put({kind='checkpoint',callbacks=callbacks,snapshot=snapshotId,loss=lost,version=VERSION})
+            flush()
+            if status then status:SetText(lastError and (#queue>0 and 'Сбой записи' or 'Резерв') or 'Запись завершена') end end)
+        button('ACA_Audit','Аудит API (вне боя)',8,function()
+            local ok,done=pcall(audit)
+            if status then
+                if not ok then put({kind='api_audit',stage='error',message=tostring(done)}); flush(); status:SetText('Ошибка аудита')
+                elseif done then status:SetText(lastError and 'Аудит: сбой записи' or 'Аудит записан')
+                else status:SetText('Аудит только вне боя') end
+            end
+        end,90,326)
+    end)
+    put({kind='ui',ok=uiOK,message=not uiOK and tostring(uiErr) or nil}); flush()
+end
+local ok,why=pcall(init)
+if not ok then
+    put({kind='init_error',message=tostring(why)}); flush()
+    safe(function() ADDON:ChatLog('Combat Analyst init error: '..tostring(why)) end)
+end
