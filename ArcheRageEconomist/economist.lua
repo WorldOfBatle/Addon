@@ -1,5 +1,5 @@
 -- Manual read-only market observations; Lua 5.1 syntax.
-local VERSION, KEY = '4.7.1', 'AE_market_pages_v2'
+local VERSION, KEY = '4.7.2', 'AE_market_pages_v2'
 local db, ui, scan, lastReport = nil, nil, {}, {}
 local fee, budget = 0.05, 0 -- set by the player
 local function log(s) AE_TradeUI.lastNotice=tostring(s);AE_TradeUI.noticeChanged=true;ADDON:ChatLog('[AE] '..tostring(s)) end
@@ -224,6 +224,11 @@ finishWide=function(s,reason)
    (timing.skipReason and (' skippedNames='..timing.skippedNames..' skipReason='..timing.skipReason) or '')
  end
  d.timing471={time=now,lines=timings}
+ if s.finished and not s.focus and not s.verifySet then
+  local oldStuck,newStuck=d.stuck472 or {},{}
+  for label in pairs(s.problem472 or {}) do newStuck[label]=(oldStuck[label] or 0)+1 end
+  d.stuck472=newStuck
+ end
  if s.catalogDirty471 and (s.catalogAvailable471==false or not AE_Report.saveCatalog(s.catalog471)) then
   diag('CATALOG471 SaveData=недоступно')
  end
@@ -281,6 +286,9 @@ finishWide=function(s,reason)
   lines[#lines+1]='PRIORITY45 '..name..' status='..(r.status or 'pending')..' lots='..(r.count or 0)..' qty='..(r.qty or 0)..' time='..(r.time or '-')
  end
  lines[#lines+1]='RECOVERY44 extraNames='..(s.recovery44 or 0)..' split='..(s.splits44 or 0)..' softEnds='..(s.softEnds or 0)
+ local stuckRanges472=0
+ for _,c in pairs(d.stuck472 or {}) do if c>=1 then stuckRanges472=stuckRanges472+1 end end
+ lines[#lines+1]='STUCK472 knownRanges='..stuckRanges472
  table.insert(lines,2,'AE250 Повторных запросов '..(s.retries or 0)..', страниц с данными после повтора '..(s.recovered or 0)..', пропусков '..s.holes)
  if s.holes>0 then table.insert(lines,3,'Неполный обзор. Перепроверь цены и наличие перед покупкой.') end
  for _,miss in ipairs(s.missed) do lines[#lines+1]='Пропуск: '..miss end
@@ -292,8 +300,16 @@ finishWide=function(s,reason)
  if not s.finished then save();log('Обход сохранён на паузе. Продолжить можно кнопкой обхода.');return end
  if s.auto and collectNext then collectNext() else fullReport(false,true) end
 end
+-- 4.7.2: диапазоны, которые в прошлых обходах возвращали пустую страницу при счётчике 50,
+-- проверяются один раз без повторов. Каждый 4-й подряд обход проверяет их как раньше.
+local STUCK_SHORTCUT=true -- false отключает пропуск повторов
+local function stuckKnown(label)
+ if not STUCK_SHORTCUT or not label then return false end
+ local c=(getDB().stuck472 or {})[label]
+ return c~=nil and c>=1 and c%4~=0
+end
 local function queueCatalogRetry(s,t,soft)
- if not t.category or s.focus or s.verifySet or t.catalogQueued471 then return false end
+ if not t.category or s.focus or s.verifySet or t.catalogQueued471 or (not soft and stuckKnown(t.label)) then return false end
  local names,seen={},{}
  for _,item in pairs(s.catalog471) do
   if item.category==t.category and (not t.grade or item.grade==t.grade) then
@@ -313,6 +329,9 @@ local CATALOG_RETRY_LIMIT_MS=60000
 local function nextRange(s,problem)
  s.attempts=0;s.candidate=nil
  local t=table.remove(s.ranges)
+ if problem and t.label and not t.catalogRetry471 and not s.verifySet then
+  s.problem472=s.problem472 or {};s.problem472[t.label]=true
+ end
  if t.catalogRetry471 then
   local retry=s.catalogRetries471[t.catalogRetry471]
   retry.remaining=retry.remaining-1
@@ -350,7 +369,7 @@ local function nextRange(s,problem)
  if not problem and t.name then s.checked44[fold(t.name)]=true end
  if t.catalogRetry471 then
   if not problem then s.completed=s.completed+1 end
- elseif problem and not t.secondPass and not s.verifySet then
+ elseif problem and not t.secondPass and not s.verifySet and not stuckKnown(t.label) then
   t.secondPass=true;t.restartPage=s.page;s.again[#s.again+1]=t
  elseif problem then
   if t.category then s.failed44[t.category]=true end
@@ -358,7 +377,7 @@ local function nextRange(s,problem)
   table.insert(s.missed,t.label..', стр. '..s.page..' — '..problem)
   diag(s.missed[#s.missed])
   if t.empty50471 then queueCatalogRetry(s,t,false) end
- elseif not s.verifySet then s.completed=s.completed+1 end
+ elseif not s.verifySet then s.completed=s.completed+1;if t.label and s.problem472 then s.problem472[t.label]=nil end end
  s.page=(s.ranges[#s.ranges] or {}).restartPage or 1;s.phase='send';s.age=0;s.retry=false
  if #s.ranges==0 and #s.again>0 then s.ranges=s.again;s.again={};s.page=s.ranges[#s.ranges].restartPage or 1 end
 end
@@ -369,7 +388,7 @@ local function retryPage(s,reason)
  end
  s.attempts=(s.attempts or 0)+1
  s.delay=math.min(4000,(s.delay or 1500)+750)
- if s.attempts>=(s.verifySet and 3 or 2) then nextRange(s,reason)
+ if s.attempts>=(s.verifySet and 3 or 2) or (stuckKnown((s.ranges[#s.ranges] or {}).label) and tostring(reason):find('пустая страница',1,true)) then nextRange(s,reason)
  else
   s.retries=(s.retries or 0)+1
   s.retry=true;s.age=0;s.phase='send';s.lastProbe=reason
