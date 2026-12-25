@@ -1,0 +1,86 @@
+﻿[2] Console (table, pairs, методов 0): 
+[2] X2Console (table, pairs, методов 0): 
+[3] X2Ability (table, pairs, методов 9): GetAbilityActiveSkills(), GetActiveAbility(), GetAllMyActabilityInfos(), GetBuffTooltip(), GetMyActabilityInfo(), GetSynergySkills(), GetUnitStatusList(), GetUnitStatusSkills(), IsActiveAbility()
+[4] X2Action (table, pairs, методов 0): 
+[5] X2Bag (table, pairs, методов 7): Capacity(), CountItems(), EquipBagItem(), GetBagItemInfo(), ItemStack(), MoveToEmptyBankSlot(), MoveToEmptyCofferSlot()
+[6] X2BattleField (table, pairs, методов 4): GetDetailInstanceInfo(), GetInstanceListByKind(), GetInstanceName(), GetInstanceUiKindList()
+[7] X2Camera (table, pairs, методов 0): 
+[8] X2Chat (table, pairs, методов 2): AddRaidRecruitLinkToActiveChatInput(), DispatchChatMessage()
+[9] X2Craft (table, pairs, методов 4): GetCraftBaseInfo(), GetCraftMaterialInfo(), GetCraftProductInfo(), GetCraftTypeByItemType()
+[10] X2Cursor (table, pairs, методов 0): 
+[11] X2Debug (table, pairs, методов 0): 
+[12] X2Decal (table, pairs, методов 0): 
+[13] X2Equipment (table, pairs, методов 4): GetEquippedItemTooltipInfo(), GetEquippedItemType(), MateUnequipItem(), PickupMateEquippedItem()
+[14] X2Faction (table, pairs, методов 2): GetExpeditionMemberCount(), IsMyExpeditionMember()
+[15] X2Friend (table, pairs, методов 8): BlockUser(), GetBlockList(), GetFriendList(), GetMuteList(), IsMyFriend(), MuteUser(), UnblockUser(), UnmuteUser()
+[16] X2Dominion (table, pairs, методов 0): 
+[17] X2Family (table, pairs, методов 1): GetMemberList()
+[18] X2Trial (table, pairs, методов 0): 
+[19] X2Hotkey (table, pairs, методов 17): BindingToOption(), EnableHotkey(), GetBindingUiEvent(), GetOptionBinding(), GetOptionBindingButton(), GetOptionBindingUiEvent(), IsOverridableAction(), IsValidActionName(), OptionToBinding(), RemoveOptionBinding(), SaveHotKey(), SetBindingUiEvent(), SetBindingUiEventWithIndex(), SetOptionBindingButtonWithIndex(), SetOptionBindingUiEvent(), SetOptionBindingUiEventWithIndex(), SetOptionBindingWithIndex()
+[20] X2House (table, pairs, методов 4): GetCurrentHousingTaxInfo(), GetHouseName(), GetHouseOwnerName(), GetHouseType()
+[21] X2Input (table, pairs, методов 4): GetMousePos(), IsAltKeyDown(), IsControlKeyDown(), IsShiftKeyDown()
+[22] X2Interaction (table, pairs, методов 0): 
+[23] X2Item (table, pairs, методов 2): GetItemInfoByType(), InfoFromLink()
+[24] X2Locale (table, pairs, методов 8): GetKeyboardLayout(), GetLocale(), GetLocaleIndex(), HasLocalizeUiText(), LocalizeFormatUiText(), LocalizeNonUiText(), LocalizeUiText(), TextFormating()
+[25] X2LoginCharacter (table, pairs, методов 0): 
+[26] X2CustomizingUnit (table, pairs, методов 0): 
+[27] X2Loot (table, pairs, методов 0): 
+[28] X2Mail (table, pairs, методов 0): 
+[29] X2GoodsMail (table, pairs, методов 0): 
+[30] X2NameTag (table, pairs, методов 0): 
+[31] X2Option (table, pairs, методов 30): CreateOptionItemFloat(), CreateOptionItemString(), EnumAAFormats(), GetBasicCursorShape(), GetConsoleVariable(), GetCursorSize(), GetHotkeyInfo(), GetMinxMaxOfMouseSensitivity(), GetNextSysSpecFullValue(), GetOptionInfo(), GetOptionItemValue(), GetOptionItemValueByName(), GetResolution(), GetResolutionCount(), GetSubOptionItemList(), HasOceanSimulateOption(), IsPixelSyncSupported(), OptimizationEnable(), Reset(), Save(), SetConsoleVariable(), SetItemDefaultFloatValue(), SetItemDefaultFloatValueByName(), SetItemDefaultStringValue(), SetItemDefaultStringValueByName(), SetItemFloatValue(), SetItemFloatValueByName(), SetItemFloatValueWithoutModify(), SetItemStringValue(), SetItemStringValueByName()
+[32] X2Player (table, pairs, методов 16): ChangeAppellation(), GetAppellationBuffInfoByLevels(), GetAppellationChangeItemInfo(), GetAppellationCount(), GetAppellationMyLevelInfo(), GetAppellationMyStamp(), GetAppellationRouteInfo(), GetAppellationStampInfo(), GetAppellationStampInfos(), GetAppellations(), GetAppellationsCount(), GetEffectAppellation(), GetShowingAppellation(), GetStampChangeItemInfo(), GetUnitAppellationRouteList(), PlayerInCombat()
+[33] X2Quest (table, pairs, методов 31): GetActiveQuestListCount(), GetActiveQuestListStatus(), GetActiveQuestListStatusByType(), GetActiveQuestObjectiveText(), GetActiveQuestType(), GetMainQuestListCount(), GetMainQuestType(), GetQuestCategoryNameByQuestType(), GetQuestCategoryTypeByQuestType(), GetQuestContextLeftTime(), GetQuestContextMainTitle(), GetQuestContextRewardItemAllCount(), GetQuestContextRewardItemCount(), GetQuestContextRewardItemIconType(), GetQuestContextRewardItemName(), GetQuestDirInfo(), GetQuestJournalObjectiveCount(), GetQuestJournalObjectiveCountByType(), GetQuestJournalObjectiveText(), GetQuestJournalObjectiveTextByType(), IsCompleted(), IsHiddenQuest(), IsMainQuest(), IsPublicQuest(), IsReadyForCompleteQuest(), IsSagaQuest(), IsTodayQuest(), RewardHonorPoint(), RewardLeadershipPoint(), RewardLivingPoint(), SetTrackingActiveQuest()
+[34] X2SiegeWeapon (table, pairs, методов 2): GetSiegeWeaponSpeed(), GetSiegeWeaponTurnSpeed()
+[35] X2Skill (table, pairs, методов 4): GetCooldown(), GetMateCooldown(), GetSkillTooltip(), Info()
+[36] X2Sound (table, pairs, методов 5): IsPlaying(), PlayMusic(), PlayUISound(), StopMusic(), StopSound()
+[37] X2Store (table, pairs, методов 6): GetProductionZoneGroups(), GetRandomShopStoreRefreshCount(), GetSellableZoneGroups(), GetSpecialtyRatio(), GetSpecialtyRatioBetween(), GetZoneSpecialtyRatio()
+[38] X2Team (table, pairs, методов 18): GetLinkText(), GetRaidRecruitSubType(), GetRaidRecruitSubTypeList(), GetRaidRecruitTypeList(), GetRole(), GetTeamRoleType(), InviteToTeam(), KickTeamMember(), KickTeamMemberByName(), MakeTeamOwner(), MoveTeamMember(), MoveTeamMemberToParty(), RaidApplicantAccept(), RaidApplicantList(), RaidApplicantReject(), RaidRecruitAdd(), RaidRecruitDel(), SetRole()
+[39] X2Time (table, pairs, методов 2): GetGameTime(), GetServerTime()
+[40] X2Trade (table, pairs, методов 0): 
+[41] X2Tutorial (table, pairs, методов 0): 
+[42] X2Unit (table, pairs, методов 38): GetCurrentZoneGroup(), GetOverHeadMarker(), GetOverHeadMarkerUnitId(), GetTargetAbilityTemplates(), GetTargetUnitId(), GetUnitId(), GetUnitInfoById(), GetUnitNameById(), GetUnitScreenPosition(), GetUnitWorldPositionByTarget(), RemoveAllOverHeadMarker(), SetOverHeadMarker(), UnitBuff(), UnitBuffCount(), UnitBuffTooltip(), UnitCastingInfo(), UnitDeBuff(), UnitDeBuffCount(), UnitDeBuffTooltip(), UnitDistance(), UnitGearScore(), UnitHealth(), UnitHealthInfo(), UnitHiddenBuff(), UnitHiddenBuffCount(), UnitHiddenBuffTooltip(), UnitInfo(), UnitLevel(), UnitMana(), UnitManaInfo(), UnitMaxHealth(), UnitMaxMana(), UnitModifierInfo(), UnitName(), UnitNameWithWorld(), UnitRemovableDebuff(), UnitRemovableDebuffCount(), UnitRemovableDebuffTooltip()
+[43] X2Util (table, pairs, методов 0): 
+[44] X2Warp (table, pairs, методов 7): GetFavoritePortalList(), GetPortalList(), GetReturnList(), SearchAndShowFavoritePortalList(), SearchAndShowIndunPortalList(), SearchAndShowPortalList(), SearchAndShowReturnPortalList()
+[45] X2World (table, pairs, методов 1): GetCurrentWorldName()
+[46] X2Ucc (table, pairs, методов 0): 
+[47] X2Bank (table, pairs, методов 5): Capacity(), CountItems(), GetBagItemInfo(), ItemStack(), MoveToEmptyBagSlot()
+[48] X2Coffer (table, pairs, методов 5): Capacity(), CountItems(), GetBagItemInfo(), ItemStack(), MoveToEmptyBagSlot()
+[49] X2GuildBank (table, pairs, методов 3): CountItems(), GetBagItemInfo(), ItemStack()
+[50] X2RenewItem (table, pairs, методов 0): 
+[51] X2Auction (table, pairs, методов 9): AskMarketPrice(), GetAttachedItemExist(), GetAttachedItemInfo(), GetLowestPrice(), GetSearchedItemCount(), GetSearchedItemInfo(), GetSearchedItemPage(), GetSearchedItemTotalCount(), SearchAuctionArticle()
+[52] X2Mate (table, pairs, методов 0): 
+[54] X2Map (table, pairs, методов 8): GetCheckList(), GetMapIconCoord(), GetMapIconText(), GetZoneStateInfoByZoneId(), IsCheckedMapFilter(), SetMapFilter(), SetShowFilter(), ShowWorldmapLocation()
+[55] X2DialogManager (table, pairs, методов 0): 
+[56] X2InGameShop (table, pairs, методов 0): 
+[57] X2UserMusic (table, pairs, методов 0): 
+[58] X2Book (table, pairs, методов 0): 
+[59] X2Nation (table, pairs, методов 0): 
+[60] X2Customizer (table, pairs, методов 0): 
+[61] X2Security (table, pairs, методов 0): 
+[62] X2ItemLookConverter (table, pairs, методов 0): 
+[63] X2Rank (table, pairs, методов 0): 
+[64] X2Helper (table, pairs, методов 0): 
+[65] X2PremiumService (table, pairs, методов 0): 
+[66] X2ItemEnchant (table, pairs, методов 0): 
+[67] X2Achievement (table, pairs, методов 18): AddTracingAchievement(), GetAchievementInfo(), GetAchievementMainList(), GetAchievementName(), GetAchievementSubList(), GetAchievementTracingList(), GetCategories(), GetCategoryCount(), GetSubcategoryInfo(), GetTodayAssignmentCount(), GetTodayAssignmentGoal(), GetTodayAssignmentInfo(), GetTodayAssignmentInfoForChange(), GetTodayAssignmentResetCount(), GetTodayAssignmentStatus(), IsTodayAssignmentQuest(), IsTracingAchievement(), RemoveTracingAchievement()
+[68] X2Hero (table, pairs, методов 0): 
+[69] X2EventCenter (table, pairs, методов 0): 
+[70] X2ItemGacha (table, pairs, методов 0): 
+[71] X2ItemGuide (table, pairs, методов 0): 
+[72] X2BlessUthstin (table, pairs, методов 0): 
+[73] X2Resident (table, pairs, методов 5): FilterHousingTradeList(), GetResidentBoardContent(), GetResidentMembers(), RefreshResidentMembers(), RequestHousingTradeList()
+[74] X2HeirSkill (table, pairs, методов 0): 
+[75] X2EquipSlotReinforce (table, pairs, методов 20): GetAppliedAllBundleEffect(), GetAppliedAllLevelEffect(), GetAppliedAllSetEffect(), GetAttributeTotalLevel(), GetAttributeType(), GetBundleEffectInfos(), GetBundleEffectTopLevel(), GetLevelEffectChangeUIInfo(), GetLevelEffectInfoByEquipSlot(), GetLevelEffectStep(), GetMaterialInfo(), GetNextSetApplyLevel(), GetReinforceInfo(), GetSetEffectTopLevel(), GetSetEffects(), GetTotalReinforceLevel(), HasNextSetEffect(), IsFullExp(), IsInGameShopItemTag(), SuitableLevelForEquipSlotReinforce()
+[76] X2OneAndOneChat (table, pairs, методов 0): 
+[77] X2Squad (table, pairs, методов 1): CreateSquad()
+[78] X2Dyeing (table, pairs, методов 0): 
+[79] X2SkillAlert (table, pairs, методов 0): 
+[80] X2Indun (table, pairs, методов 0): 
+[81] X2ArchePass (table, pairs, методов 0): 
+[82] X2Butler (table, pairs, методов 1): GetChargeInfo()
+[83] X2CombatResource (table, pairs, методов 3): CheckCombatResourceMaxPointByGroupType(), GetCombatResourceInfo(), GetCombatResourceInfoByGroupType()
+[84] X2Roster (table, pairs, методов 0): 
+[85] X2MiniScoreboard (table, pairs, методов 0): 
+[86] X2SurveyForm (table, pairs, методов 0): 
+[87] X2Instance (table, pairs, методов 0): 
